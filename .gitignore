@@ -34,3 +34,7 @@ lerna-debug.log*
 
 # OS
 Thumbs.db
+
+# Large model files (exceed GitHub 100MB limit)
+*.safetensors
+*.safetensors_副本

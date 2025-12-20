@@ -1,0 +1,673 @@
+// AI Service - 统一的AI服务接口
+// 文本生成使用 xiaomimimo OpenAI兼容API
+// 图片生成使用 Nano Banana API 或 Pollinations.ai
+// 视频生成使用 在线API或ComfyUI方案
+
+const XIAOMIMIMO_API_KEY = 'sk-sbe68ehwumt7ymhnbh1o2hbg1p0whjy1kwwnw3i5swv0etqj';
+const NANO_API_KEY = 'sk-25fccb02d4fc4f168a0abcbec630a07aM7kVaslJLkrXc0Gr';
+const NANO_API_BASE = 'https://api.cqtai.com';
+// API端点：https://api.xiaomimimo.com/v1/chat/completions
+// 优先使用代理，避免CORS问题
+// 开发环境使用代理，生产环境直接调用（生产环境需要后端代理或CORS支持）
+const XIAOMIMIMO_API_BASE = (import.meta as any).env?.DEV 
+  ? '/api/xiaomimimo'  
+  : 'https://api.xiaomimimo.com/v1';
+
+// --- Text Chat with System Instruction (使用xiaomimimo) ---
+export const generateChatResponse = async (
+  modelName: string,
+  history: { role: string; parts?: [{ text: string }]; content?: string }[],
+  newMessage: string,
+  systemInstruction: string
+): Promise<string> => {
+  try {
+    // 转换历史消息格式为OpenAI格式
+    const messages = history
+      .filter(m => {
+        const hasParts = m.parts && m.parts.length > 0 && m.parts[0]?.text;
+        const hasContent = m.content;
+        return hasParts || hasContent;
+      })
+      .map(m => ({
+        role: m.role === 'user' || m.role === 'USER' ? 'user' : 'assistant',
+        content: m.parts?.[0]?.text || m.content || ''
+      }));
+    
+    // 添加系统提示和当前消息
+    const requestMessages = [
+      { role: 'system', content: systemInstruction },
+      ...messages,
+      { role: 'user', content: newMessage }
+    ];
+
+    console.log('API Request:', {
+      url: `${XIAOMIMIMO_API_BASE}/chat/completions`,
+      model: modelName || 'mimo-v2-flash',
+      messageCount: requestMessages.length
+    });
+
+    const response = await fetch(`${XIAOMIMIMO_API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${XIAOMIMIMO_API_KEY}`,
+        'Accept': 'application/json',
+        'api-key': XIAOMIMIMO_API_KEY  // 也添加api-key方式支持
+      },
+      body: JSON.stringify({
+        model: modelName || 'mimo-v2-flash',  // 使用xiaomimimo支持的模型
+        messages: requestMessages,
+        temperature: 0.7,
+        max_tokens: 2000,
+        stream: false
+      })
+    });
+
+    console.log('API Response Status:', response.status, response.statusText);
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('API Error Details:', {
+        status: response.status,
+        statusText: response.statusText,
+        error: errorText
+      });
+      
+      // 如果是CORS错误或403，提供友好的错误信息
+      if (response.status === 403 || response.status === 0) {
+        throw new Error('API访问被拒绝，可能是CORS限制。请检查API配置或使用代理服务器。');
+      }
+      
+      throw new Error(`API错误 (${response.status}): ${errorText.substring(0, 200)}`);
+    }
+
+    const data = await response.json();
+    console.log('API Response Data:', data);
+    
+    const content = data.choices?.[0]?.message?.content;
+    if (!content) {
+      console.warn('No content in API response:', data);
+      throw new Error('API返回了空响应');
+    }
+    
+    return content;
+  } catch (error: any) {
+    console.error("Chat Error:", error);
+    
+    // 提供更详细的错误信息
+    const errorMessage = error?.message || '未知错误';
+    
+    // 如果是网络错误或CORS错误，提供备用方案
+    if (errorMessage.includes('CORS') || errorMessage.includes('网络') || errorMessage.includes('fetch')) {
+      return `⚠️ API连接失败：${errorMessage}\n\n提示：由于浏览器CORS限制，API可能需要通过后端代理调用。当前显示错误信息以帮助调试。`;
+    }
+    
+    return `⚠️ 生成响应时出错：${errorMessage}\n\n如果您看到此消息，请检查：\n1. API密钥是否有效\n2. 网络连接是否正常\n3. API服务是否可用`;
+  }
+};
+
+// --- 将图片文件转换为base64 URL ---
+export const imageFileToBase64 = (file: File): Promise<string> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+};
+
+// --- 将base64或URL转换为可用URL（如果API需要，可以上传到服务器） ---
+export const prepareImageUrl = async (imageInput: string | File): Promise<string> => {
+  // 如果是File对象，转换为base64
+  if (imageInput instanceof File) {
+    return await imageFileToBase64(imageInput);
+  }
+  // 如果已经是base64或URL，直接返回
+  if (imageInput.startsWith('data:') || imageInput.startsWith('http')) {
+    return imageInput;
+  }
+  // 如果是相对路径，转换为绝对URL
+  if (imageInput.startsWith('/')) {
+    return window.location.origin + imageInput;
+  }
+  return imageInput;
+};
+
+// --- Image Generation with Nano Banana API ---
+export const generateImageNano = async (
+  prompt: string,
+  options: {
+    model?: 'nano-banana' | 'nano-banana-pro';
+    resolution?: '1K' | '2K' | '4K';
+    numImages?: number;
+    aspectRatio?: '21:9' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '5:4' | '4:5' | '1:1';
+    filesUrl?: (string | File)[]; // 支持URL字符串或File对象
+  } = {}
+): Promise<string[] | null> => {
+  try {
+    const {
+      model = 'nano-banana-pro', // 默认使用最强模型
+      resolution = '2K', // 默认使用2K分辨率
+      numImages = 1,
+      aspectRatio = '1:1',
+      filesUrl = []
+    } = options;
+
+    // 处理图片URL：CQTAI API通常需要公开URL，但也可以尝试base64
+    // 如果是File对象，转换为base64 data URL
+    // 如果是相对路径，转换为绝对URL
+    let processedFilesUrl: string[] = [];
+    if (filesUrl.length > 0) {
+      processedFilesUrl = await Promise.all(
+        filesUrl.map(async (fileInput) => {
+          if (fileInput instanceof File) {
+            // 转换为base64 data URL
+            const base64 = await imageFileToBase64(fileInput);
+            console.log('Converted file to base64, length:', base64.length);
+            return base64;
+          }
+          // 如果是相对路径，转换为绝对URL
+          if (typeof fileInput === 'string' && fileInput.startsWith('/')) {
+            return window.location.origin + fileInput;
+          }
+          // 如果已经是URL或base64，直接返回
+          return fileInput;
+        })
+      );
+      console.log('Processed filesUrl:', processedFilesUrl.length, 'files');
+    }
+
+    const payload: any = {
+      prompt,
+      numImages: Math.min(Math.max(1, numImages), 4), // 限制在1-4之间
+      aspectRatio,
+      model, // 总是包含model参数
+      resolution // 总是包含resolution参数
+    };
+
+    // 添加filesUrl参数（图生图）
+    if (processedFilesUrl.length > 0) {
+      payload.filesUrl = processedFilesUrl;
+      console.log('Adding filesUrl to payload for image-to-image generation:', processedFilesUrl.length, 'files');
+    }
+
+    console.log('Nano API Request:', payload);
+
+    const response = await fetch(`${NANO_API_BASE}/api/cqt/generator/nano`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': `Bearer ${NANO_API_KEY}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    console.log('Nano API Response Status:', response.status, response.statusText);
+
+    // 先读取响应文本，因为response body只能读取一次
+    const responseText = await response.text();
+    console.log('Nano API Response Text:', responseText.substring(0, 500)); // 只打印前500字符
+
+    if (!response.ok) {
+      try {
+        const errorData = JSON.parse(responseText);
+        const errorMsg = errorData.msg || errorData.message || JSON.stringify(errorData);
+        console.error('Nano API Error Response:', errorMsg);
+        throw new Error(`Nano API错误 (${response.status}): ${errorMsg.substring(0, 200)}`);
+      } catch (parseError) {
+        console.error('Nano API Error Text:', responseText);
+        throw new Error(`Nano API错误 (${response.status}): ${responseText.substring(0, 200)}`);
+      }
+    }
+
+    const data = JSON.parse(responseText);
+    console.log('Nano API Response Data:', data);
+
+    // 检查响应格式
+    if (data.code === 200) {
+      if (data.data) {
+        // data.data 可能是单个URL字符串或URL数组
+        const imageUrls = Array.isArray(data.data) ? data.data : [data.data];
+        const validUrls = imageUrls.filter((url: string) => url && typeof url === 'string' && (url.startsWith('http') || url.startsWith('data:')));
+        
+        if (validUrls.length > 0) {
+          return validUrls;
+        } else {
+          throw new Error('API返回的数据格式不正确');
+        }
+      } else {
+        throw new Error('API返回的数据为空');
+      }
+    } else {
+      throw new Error(data.msg || data.message || `API错误 (code: ${data.code})`);
+    }
+  } catch (error: any) {
+    console.error('Nano Image Gen Error:', error);
+    throw error;
+  }
+};
+
+// --- Image Generation (使用免费的图片生成API或Nano API) ---
+export const generateImage = async (
+  prompt: string, 
+  isHistoryTheme: boolean = false,
+  useNano: boolean = false,
+  nanoOptions?: {
+    model?: 'nano-banana' | 'nano-banana-pro';
+    resolution?: '1K' | '2K' | '4K';
+    numImages?: number;
+    aspectRatio?: '21:9' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '5:4' | '4:5' | '1:1';
+    filesUrl?: (string | File)[]; // 支持URL字符串或File对象
+  }
+): Promise<string | string[] | null> => {
+  try {
+    // 如果使用Nano API
+    if (useNano && nanoOptions) {
+      // 优化提示词
+      // 如果有参考图片（图生图），说明要使用LoRA风格，需要更强调风格一致性
+      const hasReferenceImages = nanoOptions.filesUrl && nanoOptions.filesUrl.length > 0;
+      const refinedPrompt = isHistoryTheme
+        ? hasReferenceImages
+          ? `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s, consistent style with reference image, LoRA trained style: ${prompt}`
+          : `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s: ${prompt}`
+        : `High quality, architectural photography, Jiangmen Diaolou style, cultural heritage, fusion of Chinese and Western architecture: ${prompt}`;
+      
+      const images = await generateImageNano(refinedPrompt, {
+        ...nanoOptions,
+        filesUrl: nanoOptions?.filesUrl // 直接传递，generateImageNano会处理
+      });
+      // 如果只生成一张图片，返回字符串；多张返回数组
+      if (images && images.length === 1) {
+        return images[0];
+      }
+      return images || null;
+    }
+
+    // 默认使用 Pollinations.ai (免费，无需API key，支持多种模型)
+    // 支持模型: flux, flux-pro, flux-dev, stable-diffusion-xl等
+    const refinedPrompt = isHistoryTheme
+      ? `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s: ${prompt}`
+      : `High quality, architectural photography, Jiangmen Diaolou style, cultural heritage, fusion of Chinese and Western architecture: ${prompt}`;
+
+    const model = isHistoryTheme ? 'flux-dev' : 'flux';
+    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(refinedPrompt)}?width=1024&height=1024&model=${model}&nologo=true&enhance=true`;
+    
+    // 转换为base64以便统一处理
+    try {
+      const response = await fetch(pollinationsUrl);
+      if (response.ok) {
+        const blob = await response.blob();
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(reader.result as string);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      }
+    } catch (fetchError) {
+      console.warn('Pollinations fetch failed, using URL directly');
+      // 如果fetch失败，直接返回URL
+      return pollinationsUrl;
+    }
+    
+    return pollinationsUrl;
+  } catch (error) {
+    console.error("Image Gen Error:", error);
+    // 备用：直接返回URL
+    const refinedPrompt = isHistoryTheme
+      ? `Historical photograph style, sepia tone, 1940s: ${prompt}`
+      : `Jiangmen Diaolou style, cultural heritage: ${prompt}`;
+    return `https://image.pollinations.ai/prompt/${encodeURIComponent(refinedPrompt)}?width=1024&height=1024&model=flux&nologo=true`;
+  }
+};
+
+// --- Video Generation with CQTAI (Veo) ---
+export const generateVideo = async (
+  prompt: string,
+  options?: {
+    model?: 'veo3-fast' | 'veo31-fast';
+    enableExtendImg?: boolean; // 扩展图片比例
+    enableTranslation?: boolean; // 自动翻译提示词
+    imageUrl?: string | File; // 图生视频的参考图片（支持URL或File对象）
+    filesUrl?: (string | File)[]; // 图生视频的参考图片数组（支持URL或File对象）
+  }
+): Promise<string | null> => {
+  try {
+    const {
+      model = 'veo3-fast',
+      enableExtendImg = false,
+      enableTranslation = false,
+      imageUrl,
+      filesUrl
+    } = options || {};
+
+    // 构建基础payload，只包含必需参数
+    const payload: any = {
+      prompt,
+      model
+    };
+
+    // 处理图生视频的参考图片
+    // 优先使用filesUrl数组，如果没有则使用imageUrl
+    let processedImageUrls: string[] = [];
+    if (filesUrl && filesUrl.length > 0) {
+      // 处理文件数组
+      processedImageUrls = await Promise.all(
+        filesUrl.map(async (fileInput) => {
+          if (fileInput instanceof File) {
+            return await imageFileToBase64(fileInput);
+          }
+          // 如果是相对路径，转换为绝对URL
+          if (typeof fileInput === 'string' && fileInput.startsWith('/')) {
+            return window.location.origin + fileInput;
+          }
+          return fileInput;
+        })
+      );
+      // 尝试使用filesUrl（与图片生成API一致）
+      payload.filesUrl = processedImageUrls;
+      console.log('图生视频：使用filesUrl数组，共', processedImageUrls.length, '张图片');
+    } else if (imageUrl) {
+      // 处理单个图片URL
+      let processedUrl: string;
+      if (imageUrl instanceof File) {
+        processedUrl = await imageFileToBase64(imageUrl);
+      } else if (typeof imageUrl === 'string' && imageUrl.startsWith('/')) {
+        processedUrl = window.location.origin + imageUrl;
+      } else {
+        processedUrl = imageUrl;
+      }
+      // 尝试使用filesUrl数组（即使只有一张图片）
+      payload.filesUrl = [processedUrl];
+      console.log('图生视频：使用单张图片URL');
+    }
+
+    // 可选参数（只有在明确启用时才添加）
+    // 注意：这些参数可能会导致500错误，所以先注释掉，让API使用默认值
+    // if (enableExtendImg) {
+    //   payload.enableExtendImg = enableExtendImg;
+    // }
+    // if (enableTranslation) {
+    //   payload.enableTranslation = enableTranslation;
+    // }
+
+    console.log('CQTAI Video API Request:', {
+      endpoint: `${NANO_API_BASE}/api/cqt/generator/veo`,
+      payload: {
+        ...payload,
+        filesUrl: payload.filesUrl ? `${payload.filesUrl.length} files` : undefined
+      }
+    });
+
+    // CQTAI的视频生成API端点
+    const apiEndpoint = `${NANO_API_BASE}/api/cqt/generator/veo`;
+
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': `Bearer ${NANO_API_KEY}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    console.log('CQTAI Video API Response Status:', response.status, response.statusText);
+
+    // 先读取响应文本，因为response body只能读取一次
+    const responseText = await response.text();
+    console.log('CQTAI Video API Response Text:', responseText.substring(0, 500));
+
+    if (!response.ok) {
+      try {
+        const errorData = JSON.parse(responseText);
+        const errorMsg = errorData.msg || errorData.message || errorData.error || JSON.stringify(errorData);
+        console.error('CQTAI Video API Error Response:', errorData);
+        // 500错误可能是服务器问题或参数格式问题，提供更详细的错误信息
+        if (response.status === 500) {
+          throw new Error(`视频生成服务器错误 (500): ${errorMsg}。请检查提示词和参数格式，或稍后重试。`);
+        }
+        throw new Error(`视频生成API错误 (${response.status}): ${errorMsg.substring(0, 200)}`);
+      } catch (parseError) {
+        console.error('CQTAI Video API Error Text:', responseText);
+        if (response.status === 500) {
+          throw new Error(`视频生成服务器错误 (500): ${responseText.substring(0, 200)}。请检查API配置或稍后重试。`);
+        }
+        throw new Error(`视频生成API错误 (${response.status}): ${responseText.substring(0, 200)}`);
+      }
+    }
+
+    const data = JSON.parse(responseText);
+    console.log('CQTAI Video API Response Data:', data);
+
+    // 检查响应格式
+    if (data.code === 200) {
+      if (data.data) {
+        // 如果返回的是任务ID，需要轮询获取1080p视频
+        if (typeof data.data === 'string' && !data.data.startsWith('http') && !data.data.startsWith('data:')) {
+          // 这可能是任务ID，需要轮询
+          console.log('Received task ID, polling for 1080p video:', data.data);
+          return await pollVideoResult1080p(data.data);
+        }
+        // data.data 可能是视频URL字符串
+        if (typeof data.data === 'string' && (data.data.startsWith('http') || data.data.startsWith('data:'))) {
+          return data.data;
+        }
+        // 或者可能是包含videoUrl或id的对象
+        if (data.data.videoUrl) {
+          return data.data.videoUrl;
+        }
+        if (data.data.id) {
+          // 如果有id字段，轮询获取1080p视频
+          console.log('Received task ID in data object, polling for 1080p video:', data.data.id);
+          return await pollVideoResult1080p(data.data.id);
+        }
+        throw new Error('API返回的视频数据格式不正确');
+      } else {
+        throw new Error('API返回的数据为空');
+      }
+    } else {
+      throw new Error(data.msg || data.message || `API错误 (code: ${data.code})`);
+    }
+  } catch (error: any) {
+    console.error('Video Gen Error:', error);
+    throw error;
+  }
+};
+
+// --- 轮询获取1080p视频结果 ---
+export const pollVideoResult1080p = async (
+  taskId: string,
+  maxAttempts: number = 60, // 最多轮询60次（3分钟）
+  interval: number = 3000 // 每3秒轮询一次
+): Promise<string | null> => {
+  console.log(`开始轮询1080p视频结果，任务ID: ${taskId}`);
+  
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const url = `${NANO_API_BASE}/api/cqt/veo/info1080?id=${encodeURIComponent(taskId)}`;
+      console.log(`轮询尝试 ${attempt}/${maxAttempts}: ${url}`);
+      
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': `Bearer ${NANO_API_KEY}`
+        }
+      });
+
+      console.log(`轮询尝试 ${attempt}/${maxAttempts}, 状态: ${response.status}`);
+
+      // 404表示任务还在处理中，继续轮询
+      if (response.status === 404) {
+        console.log(`任务 ${taskId} 仍在处理中，等待 ${interval/1000}秒后重试...`);
+        if (attempt < maxAttempts) {
+          await new Promise(resolve => setTimeout(resolve, interval));
+          continue;
+        } else {
+          throw new Error('视频生成超时，请稍后重试');
+        }
+      }
+
+      if (!response.ok && response.status !== 404) {
+        // 非404错误，停止轮询
+        const errorText = await response.text();
+        try {
+          const errorData = JSON.parse(errorText);
+          throw new Error(`轮询API错误 (${response.status}): ${errorData.msg || errorData.message || '未知错误'}`);
+        } catch {
+          throw new Error(`轮询API错误 (${response.status}): ${errorText.substring(0, 200)}`);
+        }
+      }
+
+      // 读取响应内容
+      const responseText = await response.text();
+      let data: any;
+      try {
+        data = JSON.parse(responseText);
+      } catch (parseError) {
+        // 如果无法解析JSON，说明可能是404或者其他问题
+        if (response.status === 404) {
+          console.log(`任务 ${taskId} 仍在处理中（响应非JSON），等待 ${interval/1000}秒后重试...`);
+          if (attempt < maxAttempts) {
+            await new Promise(resolve => setTimeout(resolve, interval));
+            continue;
+          } else {
+            throw new Error('视频生成超时，请稍后重试');
+          }
+        }
+        throw new Error(`无法解析响应: ${responseText.substring(0, 200)}`);
+      }
+
+      console.log(`轮询响应 (${attempt}/${maxAttempts}):`, data);
+
+      // 处理成功响应 (code === 200)
+      if (data.code === 200 && data.data) {
+        // 检查data中是否包含视频URL
+        if (typeof data.data === 'string' && (data.data.startsWith('http') || data.data.startsWith('data:'))) {
+          console.log('✅ 获取到1080p视频URL:', data.data);
+          return data.data;
+        }
+        // 如果是对象，尝试提取视频URL
+        if (data.data.videoUrl) {
+          console.log('✅ 获取到1080p视频URL:', data.data.videoUrl);
+          return data.data.videoUrl;
+        }
+        if (data.data.url) {
+          console.log('✅ 获取到1080p视频URL:', data.data.url);
+          return data.data.url;
+        }
+        // 如果data存在但没有URL，可能是还在处理中（某些API可能返回空data）
+        console.log('视频数据存在但无URL，可能还在处理中，继续等待...');
+        if (attempt < maxAttempts) {
+          await new Promise(resolve => setTimeout(resolve, interval));
+          continue;
+        } else {
+          throw new Error('视频生成超时：已获取数据但无视频URL');
+        }
+      }
+      
+      // 处理404响应（任务还在处理中）
+      if (data.code === 404 || response.status === 404) {
+        console.log(`任务 ${taskId} 仍在处理中，等待 ${interval/1000}秒后重试...`);
+        if (attempt < maxAttempts) {
+          await new Promise(resolve => setTimeout(resolve, interval));
+          continue;
+        } else {
+          throw new Error('视频生成超时，请稍后重试');
+        }
+      }
+      
+      // 其他错误码
+      throw new Error(data.msg || data.message || `轮询错误 (code: ${data.code})`);
+    } catch (error: any) {
+      // 如果是404错误，继续轮询
+      if (error.message && error.message.includes('404')) {
+        console.log('视频处理中，继续等待...');
+        await new Promise(resolve => setTimeout(resolve, interval));
+        continue;
+      }
+      // 其他错误，如果是最后一次尝试，抛出错误
+      if (attempt === maxAttempts) {
+        console.error('轮询失败，已达到最大尝试次数');
+        throw error;
+      }
+      // 否则继续轮询
+      console.warn(`轮询出错，继续尝试:`, error.message);
+      await new Promise(resolve => setTimeout(resolve, interval));
+    }
+  }
+
+  throw new Error('轮询超时：视频生成时间过长，请稍后重试');
+};
+
+// --- Speech Generation (TTS) - 可选功能 ---
+export const generateSpeech = async (text: string): Promise<string | null> => {
+  try {
+    // 可以使用免费的TTS API如Edge TTS或Google TTS
+    // 这里先留空，后续可以添加
+    return null;
+  } catch (error) {
+    console.error("Speech Gen Error:", error);
+    return null;
+  }
+};
+
+// --- Assessment Generation (JSON) ---
+export const generateAssessment = async (topic: string): Promise<any> => {
+  try {
+    const systemPrompt = `You are a cognitive assessment specialist. Create a quiz with exactly 3 questions about the topic. Return JSON format:
+[
+  {
+    "id": 1,
+    "question": "question text",
+    "options": ["option1", "option2", "option3", "option4"],
+    "correctIndex": 0
+  }
+]`;
+
+    const response = await fetch(`${XIAOMIMIMO_API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${XIAOMIMIMO_API_KEY}`,
+        'api-key': XIAOMIMIMO_API_KEY
+      },
+      body: JSON.stringify({
+        model: 'mimo-v2-flash',  // 使用xiaomimimo支持的模型
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: `Create a cognitive assessment quiz with 3 questions about: ${topic}` }
+        ],
+        temperature: 0.7,
+        response_format: { type: 'json_object' }
+      })
+    });
+
+    if (!response.ok) {
+      throw new Error(`API Error: ${response.status}`);
+    }
+
+    const data = await response.json();
+    const content = data.choices?.[0]?.message?.content || '[]';
+    
+    try {
+      const parsed = JSON.parse(content);
+      // 如果是对象，尝试提取数组
+      if (parsed.questions) {
+        return parsed.questions;
+      }
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  } catch (error) {
+    console.error("Assessment Error:", error);
+    return [];
+  }
+};
+
