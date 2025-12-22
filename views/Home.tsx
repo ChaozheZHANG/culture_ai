@@ -32,12 +32,12 @@ const Home: React.FC<Props> = ({ setView, lang }) => {
         style={{ animationDelay: delay }}
     >
         <div 
-            className="absolute inset-0 bg-cover bg-center transition-transform duration-[2s] group-hover:scale-105 filter brightness-[0.6] group-hover:brightness-[0.7]" 
+            className="absolute inset-0 bg-cover bg-center transition-transform duration-[2s] group-hover:scale-105 filter brightness-[0.6] group-hover:brightness-[0.7] pointer-events-none" 
             style={{ backgroundImage: `url(${imgSrc})` }}
         ></div>
-        <div className="absolute inset-0 bg-gradient-to-t from-obsidian via-obsidian/50 to-transparent z-0"></div>
+        <div className="absolute inset-0 bg-gradient-to-t from-obsidian via-obsidian/50 to-transparent z-0 pointer-events-none"></div>
         
-        <div className="absolute bottom-0 left-0 right-0 p-8 md:p-10 w-full z-10">
+        <div className="absolute bottom-0 left-0 right-0 p-8 md:p-10 w-full z-10 pointer-events-none">
             <div className="w-12 h-12 rounded-2xl bg-white/5 backdrop-blur-2xl flex items-center justify-center text-white/80 mb-6 border border-white/10 group-hover:bg-bronze group-hover:text-black transition-all duration-500 flex-shrink-0">
                 <Icon size={24} />
             </div>

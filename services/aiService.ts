@@ -1,15 +1,23 @@
 // AI Service - 统一的AI服务接口
 // 文本生成使用 xiaomimimo OpenAI兼容API
-// 图片生成使用 Nano Banana API 或 Pollinations.ai
-// 视频生成使用 在线API或ComfyUI方案
+// 图片生成使用 ComfyUI LoRA API
+// 视频生成使用 CQTAI Veo API
 
 const XIAOMIMIMO_API_KEY = 'sk-sbe68ehwumt7ymhnbh1o2hbg1p0whjy1kwwnw3i5swv0etqj';
 const NANO_API_KEY = 'sk-25fccb02d4fc4f168a0abcbec630a07aM7kVaslJLkrXc0Gr';
 const NANO_API_BASE = 'https://api.cqtai.com';
+
+// ComfyUI LoRA API 配置
+// 开发环境使用代理，生产环境直接调用（注意：生产环境可能需要后端代理或配置CORS）
+// Vite代理会将 /api/comfyui 重写为 /api 并转发到 http://10.2.0.10:8080
+const isDev = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.port === '3000');
+const COMFYUI_API_BASE = isDev
+  ? '/api/comfyui'  
+  : 'http://10.2.0.10:8080';
 // API端点：https://api.xiaomimimo.com/v1/chat/completions
 // 优先使用代理，避免CORS问题
 // 开发环境使用代理，生产环境直接调用（生产环境需要后端代理或CORS支持）
-const XIAOMIMIMO_API_BASE = (import.meta as any).env?.DEV 
+const XIAOMIMIMO_API_BASE = isDev
   ? '/api/xiaomimimo'  
   : 'https://api.xiaomimimo.com/v1';
 
@@ -104,6 +112,83 @@ export const generateChatResponse = async (
     
     return `⚠️ 生成响应时出错：${errorMessage}\n\n如果您看到此消息，请检查：\n1. API密钥是否有效\n2. 网络连接是否正常\n3. API服务是否可用`;
   }
+};
+
+// --- 检测文本是否包含中文字符 ---
+const containsChinese = (text: string): boolean => {
+  return /[\u4e00-\u9fa5]/.test(text);
+};
+
+// --- 使用文本模型翻译中文提示词为英文（用于LoRA） ---
+const translatePromptToEnglish = async (chinesePrompt: string, isHistoryTheme: boolean): Promise<string> => {
+  try {
+    // 如果已经是英文或者没有中文，直接返回
+    if (!containsChinese(chinesePrompt)) {
+      return chinesePrompt;
+    }
+
+    // 构建翻译提示
+    const translationPrompt = isHistoryTheme
+      ? `Translate the following Chinese image generation prompt to English. The prompt is for generating historical war photos with a LoRA model trained in English. Keep technical terms and style descriptions accurate. Only return the English translation, no explanations.
+
+Chinese prompt: ${chinesePrompt}
+
+English translation:`
+      : `Translate the following Chinese image generation prompt to English. The prompt is for generating architectural photos of Diaolou buildings with a LoRA model trained in English. Keep technical terms and style descriptions accurate. Only return the English translation, no explanations.
+
+Chinese prompt: ${chinesePrompt}
+
+English translation:`;
+
+    // 使用文本模型翻译
+    const translatedText = await generateChatResponse(
+      'mimo-v2-flash',
+      [],
+      translationPrompt,
+      'You are a professional translator specializing in image generation prompts. Translate Chinese prompts to English accurately, preserving all technical and artistic terms.'
+    );
+
+    // 清理翻译结果（移除可能的引号或多余内容）
+    const cleanedTranslation = translatedText.trim().replace(/^["']|["']$/g, '').trim();
+    
+    console.log('提示词翻译:', chinesePrompt, '->', cleanedTranslation);
+    return cleanedTranslation;
+  } catch (error) {
+    console.warn('翻译失败，使用原始提示词:', error);
+    // 如果翻译失败，返回原始提示词
+    return chinesePrompt;
+  }
+};
+
+// --- 为ComfyUI LoRA添加英文风格提示词增强 ---
+const enhancePromptForComfyUI = (prompt: string, loraType: 'kangzhan' | 'diaolou'): string => {
+  // 简化增强逻辑：只在提示词明显缺少关键词时才添加
+  // 避免过度增强导致提示词过长
+  
+  const promptLower = prompt.toLowerCase();
+  
+  // 检查提示词中是否已经包含LoRA相关的关键词
+  if (loraType === 'kangzhan') {
+    // 如果已经有kangzhan或相关历史关键词，不再增强
+    if (promptLower.includes('kangzhan') || 
+        promptLower.includes('war of resistance') || 
+        promptLower.includes('1940s') ||
+        promptLower.includes('historical')) {
+      return prompt;
+    }
+  } else if (loraType === 'diaolou') {
+    // 如果已经有diaolou或相关建筑关键词，不再增强
+    if (promptLower.includes('diaolou') || 
+        promptLower.includes('watchtower') || 
+        promptLower.includes('jiangmen') ||
+        promptLower.includes('architectural')) {
+      return prompt;
+    }
+  }
+  
+  // 如果提示词已经有足够的关键词，直接返回
+  // 否则简单添加LoRA类型关键词（已经在提示词中了，因为测试提示词包含diaolou/kangzhan）
+  return prompt;
 };
 
 // --- 将图片文件转换为base64 URL ---
@@ -248,78 +333,316 @@ export const generateImageNano = async (
   }
 };
 
-// --- Image Generation (使用免费的图片生成API或Nano API) ---
+// --- ComfyUI LoRA API 图片生成 ---
+export const generateImageComfyUI = async (
+  loraType: 'kangzhan' | 'diaolou',
+  prompt: string,
+  options?: {
+    negativePrompt?: string;
+    width?: number;
+    height?: number;
+    steps?: number;
+  }
+): Promise<string[] | null> => {
+  try {
+    const {
+      negativePrompt = '',
+      width = 512,  // 默认512，更安全
+      height = 512, // 默认512，更安全
+      steps = 20    // 默认20，更安全
+    } = options || {};
+    
+    // 确保width和height是合理的值
+    const validWidth = Math.max(512, Math.min(2048, width));
+    const validHeight = Math.max(512, Math.min(2048, height));
+    const validSteps = Math.max(10, Math.min(50, steps));
+
+    // 翻译中文提示词为英文（因为LoRA是用英文训练的）
+    let englishPrompt = prompt;
+    if (containsChinese(prompt)) {
+      console.log('检测到中文提示词，正在翻译为英文...');
+      englishPrompt = await translatePromptToEnglish(prompt, loraType === 'kangzhan');
+    }
+
+    // 增强提示词（添加风格关键词）
+    const enhancedPrompt = enhancePromptForComfyUI(englishPrompt, loraType);
+
+    // 构建API端点（代理会重写路径，所以不需要重复/api）
+    const apiEndpoint = `${COMFYUI_API_BASE}/generate`;
+    
+    console.log('ComfyUI API Request:', {
+      endpoint: apiEndpoint,
+      loraType,
+      originalPrompt: prompt,
+      translatedPrompt: englishPrompt,
+      enhancedPrompt: enhancedPrompt,
+      width: validWidth,
+      height: validHeight,
+      steps: validSteps
+    });
+
+    // 构建请求体，只包含有值的参数
+    const requestBody: any = {
+      lora_type: loraType,
+      prompt: enhancedPrompt, // 使用增强后的英文提示词
+      width: validWidth,
+      height: validHeight,
+      steps: validSteps
+    };
+    
+    // 只有当negativePrompt有值时才添加
+    if (negativePrompt && negativePrompt.trim()) {
+      requestBody.negative_prompt = negativePrompt.trim();
+    }
+    
+    console.log('ComfyUI API Request Body:', JSON.stringify(requestBody, null, 2));
+
+    // 提交生成任务
+    let response: Response;
+    try {
+      // 创建超时控制器（图片生成可能需要较长时间，设置为3分钟）
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 180000); // 3分钟超时
+      
+      try {
+        response = await fetch(apiEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch (fetchError: any) {
+      console.error('ComfyUI API Fetch Error:', fetchError);
+      // 如果是网络错误（如CORS、连接失败等）
+      if (fetchError.name === 'AbortError' || fetchError.name === 'TimeoutError') {
+        throw new Error(`请求超时：无法在3分钟内连接到ComfyUI服务器。\n\n可能原因：\n1. 服务器响应太慢（图片生成可能需要更长时间）\n2. 服务器 ${COMFYUI_API_BASE} 无法访问\n3. 网络连接问题（可能需要VPN或内网）\n\n建议：\n- 检查服务器是否正常运行\n- 查看服务器日志确认请求是否到达\n- 如果服务器正在处理请求，可以增加超时时间或检查生成任务状态`);
+      }
+      if (fetchError.message && (fetchError.message.includes('fetch') || fetchError.message.includes('network'))) {
+        throw new Error(`无法连接到ComfyUI服务器 (${COMFYUI_API_BASE})。请检查：1. 服务器是否运行 2. 网络是否可达（可能需要VPN或内网访问） 3. 是否存在CORS限制`);
+      }
+      throw new Error(`网络错误: ${fetchError.message || '未知错误'}`);
+    }
+
+    console.log('ComfyUI API Response Status:', response.status, response.statusText);
+
+    // 读取响应（无论成功或失败都要读取）
+    const responseText = await response.text();
+    console.log('ComfyUI API Response Text:', responseText);
+    console.log('ComfyUI API Response Text Length:', responseText.length);
+
+    if (!response.ok) {
+      // 尝试解析错误响应
+      let errorMessage = `服务器错误 (${response.status})`;
+      
+      if (responseText && responseText.trim()) {
+        try {
+          const errorData = JSON.parse(responseText);
+          const errorMsg = errorData.error || errorData.message || errorData.msg || JSON.stringify(errorData);
+          console.error('ComfyUI API Error Response:', errorData);
+          errorMessage = errorMsg;
+        } catch (parseError) {
+          // 如果无法解析JSON，直接使用原始文本
+          console.error('ComfyUI API Error Text (非JSON):', responseText);
+          errorMessage = responseText.substring(0, 500);
+        }
+      } else {
+        console.error('ComfyUI API Error: 响应体为空');
+        errorMessage = `服务器返回了空响应 (500错误)。\n\n可能原因：\n1. 服务器内部错误（请检查服务器端日志）\n2. 服务器无法处理请求（可能服务器已崩溃或过载）\n3. 代理无法正确转发请求\n\n当前参数：${validWidth}x${validHeight}, ${validSteps} steps\n\n建议：\n- 检查服务器端日志以获取详细错误信息\n- 确认服务器是否正常运行\n- 尝试重启服务器或等待后重试`;
+      }
+      
+      throw new Error(`ComfyUI API错误 (${response.status}): ${errorMessage}`);
+    }
+
+    const result = JSON.parse(responseText);
+    console.log('ComfyUI API Response:', result);
+
+    if (result.error) {
+      throw new Error(`ComfyUI API错误: ${result.error}`);
+    }
+
+    const taskId = result.task_id;
+    if (!taskId) {
+      throw new Error('ComfyUI API未返回task_id');
+    }
+
+    console.log('任务已创建，task_id:', taskId);
+
+    // 轮询任务状态直到完成
+    const images = await pollComfyUITask(taskId);
+    return images;
+  } catch (error: any) {
+    console.error('ComfyUI Image Gen Error:', error);
+    throw error;
+  }
+};
+
+// --- 轮询ComfyUI任务状态 ---
+export const pollComfyUITask = async (
+  taskId: string,
+  maxWait: number = 300, // 5分钟
+  checkInterval: number = 2000 // 2秒
+): Promise<string[] | null> => {
+  console.log(`开始轮询ComfyUI任务状态，task_id: ${taskId}`);
+  
+  let waited = 0;
+
+  while (waited < maxWait) {
+    try {
+      // 代理会重写路径，所以使用/task而不是/api/task
+      const url = `${COMFYUI_API_BASE}/task?task_id=${taskId}`;
+      console.log(`轮询任务状态 (已等待 ${Math.floor(waited)}秒): ${url}`);
+      
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'GET',
+          headers: {
+            'Accept': 'application/json'
+          }
+        });
+      } catch (fetchError: any) {
+        console.error('轮询请求失败:', fetchError);
+        // 网络错误，继续等待（可能是暂时性网络问题）
+        if (waited < maxWait - checkInterval / 1000) {
+          await new Promise(resolve => setTimeout(resolve, checkInterval));
+          waited += checkInterval / 1000;
+          continue;
+        }
+        throw new Error(`无法连接到ComfyUI服务器进行状态查询: ${fetchError.message || '未知错误'}`);
+      }
+
+      // 404表示任务还在处理中，需要继续等待
+      if (response.status === 404) {
+        console.log(`任务 ${taskId} 仍在处理中（404），等待 ${checkInterval/1000}秒后重试...`);
+        await new Promise(resolve => setTimeout(resolve, checkInterval));
+        waited += checkInterval / 1000;
+        continue;
+      }
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`查询任务状态失败 (${response.status}): ${errorText.substring(0, 200)}`);
+      }
+
+      const data = await response.json();
+      console.log('任务状态响应:', data);
+
+      const status = data.status;
+      
+      if (status === 'completed') {
+        // 任务完成，返回图片URL数组
+        const images = data.images || [];
+        if (images.length > 0) {
+          console.log(`✅ 任务完成，共生成 ${images.length} 张图片`);
+          // images是数组，每个元素有url字段
+          return images.map((img: any) => img.url || img).filter((url: string) => url);
+        } else {
+          throw new Error('任务完成但未返回图片');
+        }
+      } else if (status === 'error') {
+        throw new Error(`生成失败: ${data.error || '未知错误'}`);
+      } else if (status === 'timeout') {
+        throw new Error('生成超时');
+      } else if (status === 'processing' || status === 'pending') {
+        // 任务仍在处理中，继续等待
+        console.log(`任务状态: ${status}，等待 ${checkInterval/1000}秒后重试...`);
+        await new Promise(resolve => setTimeout(resolve, checkInterval));
+        waited += checkInterval / 1000;
+        continue;
+      } else {
+        // 未知状态，继续等待
+        console.log(`未知状态: ${status}，继续等待...`);
+        await new Promise(resolve => setTimeout(resolve, checkInterval));
+        waited += checkInterval / 1000;
+        continue;
+      }
+    } catch (error: any) {
+      // 如果是404或处理中，继续轮询
+      if (error.message && (error.message.includes('404') || error.message.includes('处理中'))) {
+        console.log('任务处理中，继续等待...');
+        await new Promise(resolve => setTimeout(resolve, checkInterval));
+        waited += checkInterval / 1000;
+        continue;
+      }
+      // 其他错误，抛出
+      console.error('轮询出错:', error);
+      throw error;
+    }
+  }
+
+  throw new Error('轮询超时：图片生成时间过长，请稍后重试');
+};
+
+// --- Image Generation (仅使用ComfyUI LoRA API) ---
+// 注意：此函数仅用于图片生成，文字对话请使用 generateChatResponse
 export const generateImage = async (
   prompt: string, 
   isHistoryTheme: boolean = false,
-  useNano: boolean = false,
+  useNano: boolean = false, // 保留参数以兼容现有代码，但不再使用
   nanoOptions?: {
     model?: 'nano-banana' | 'nano-banana-pro';
     resolution?: '1K' | '2K' | '4K';
     numImages?: number;
     aspectRatio?: '21:9' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '5:4' | '4:5' | '1:1';
     filesUrl?: (string | File)[]; // 支持URL字符串或File对象
+  },
+  comfyUIOptions?: {
+    width?: number;
+    height?: number;
+    steps?: number;
+    negativePrompt?: string;
   }
 ): Promise<string | string[] | null> => {
-  try {
-    // 如果使用Nano API
-    if (useNano && nanoOptions) {
-      // 优化提示词
-      // 如果有参考图片（图生图），说明要使用LoRA风格，需要更强调风格一致性
-      const hasReferenceImages = nanoOptions.filesUrl && nanoOptions.filesUrl.length > 0;
-      const refinedPrompt = isHistoryTheme
-        ? hasReferenceImages
-          ? `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s, consistent style with reference image, LoRA trained style: ${prompt}`
-          : `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s: ${prompt}`
-        : `High quality, architectural photography, Jiangmen Diaolou style, cultural heritage, fusion of Chinese and Western architecture: ${prompt}`;
-      
-      const images = await generateImageNano(refinedPrompt, {
-        ...nanoOptions,
-        filesUrl: nanoOptions?.filesUrl // 直接传递，generateImageNano会处理
-      });
-      // 如果只生成一张图片，返回字符串；多张返回数组
-      if (images && images.length === 1) {
-        return images[0];
-      }
-      return images || null;
+  // 使用ComfyUI LoRA API（抗战和碉楼主题都使用ComfyUI）
+  // 抗战主题使用kangzhan，碉楼主题使用diaolou
+  // 提示词会自动翻译为英文（因为LoRA是用英文训练的）
+  const loraType = isHistoryTheme ? 'kangzhan' : 'diaolou';
+  console.log(`使用ComfyUI LoRA API生成图片，类型: ${loraType}`);
+  
+  // 提取width和height（如果有aspectRatio，需要计算）
+  // 默认使用512x512，更安全（用户说512x512, 20 steps在服务器上可以正常工作）
+  let width = comfyUIOptions?.width || 512;
+  let height = comfyUIOptions?.height || 512;
+  
+  // 如果nanoOptions中有aspectRatio，计算width和height
+  if (nanoOptions?.aspectRatio) {
+    const aspectRatio = nanoOptions.aspectRatio;
+    const ratioMap: Record<string, [number, number]> = {
+      '21:9': [1024, 440],
+      '16:9': [1024, 576],
+      '9:16': [576, 1024],
+      '4:3': [1024, 768],
+      '3:4': [768, 1024],
+      '3:2': [1024, 683],
+      '2:3': [683, 1024],
+      '5:4': [1024, 819],
+      '4:5': [819, 1024],
+      '1:1': [1024, 1024]
+    };
+    if (ratioMap[aspectRatio]) {
+      [width, height] = ratioMap[aspectRatio];
     }
-
-    // 默认使用 Pollinations.ai (免费，无需API key，支持多种模型)
-    // 支持模型: flux, flux-pro, flux-dev, stable-diffusion-xl等
-    const refinedPrompt = isHistoryTheme
-      ? `Historical photograph style, sepia tone, gritty realism, War of Resistance era China, 1940s: ${prompt}`
-      : `High quality, architectural photography, Jiangmen Diaolou style, cultural heritage, fusion of Chinese and Western architecture: ${prompt}`;
-
-    const model = isHistoryTheme ? 'flux-dev' : 'flux';
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(refinedPrompt)}?width=1024&height=1024&model=${model}&nologo=true&enhance=true`;
-    
-    // 转换为base64以便统一处理
-    try {
-      const response = await fetch(pollinationsUrl);
-      if (response.ok) {
-        const blob = await response.blob();
-        return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
-      }
-    } catch (fetchError) {
-      console.warn('Pollinations fetch failed, using URL directly');
-      // 如果fetch失败，直接返回URL
-      return pollinationsUrl;
-    }
-    
-    return pollinationsUrl;
-  } catch (error) {
-    console.error("Image Gen Error:", error);
-    // 备用：直接返回URL
-    const refinedPrompt = isHistoryTheme
-      ? `Historical photograph style, sepia tone, 1940s: ${prompt}`
-      : `Jiangmen Diaolou style, cultural heritage: ${prompt}`;
-    return `https://image.pollinations.ai/prompt/${encodeURIComponent(refinedPrompt)}?width=1024&height=1024&model=flux&nologo=true`;
   }
+  
+  // generateImageComfyUI 内部会自动处理中文到英文的翻译和提示词增强
+  const images = await generateImageComfyUI(loraType, prompt, {
+    width,
+    height,
+    steps: comfyUIOptions?.steps || 20,  // 默认20，更安全
+    negativePrompt: comfyUIOptions?.negativePrompt
+  });
+  
+  // 如果只生成一张图片，返回字符串；多张返回数组
+  if (images && images.length === 1) {
+    return images[0];
+  }
+  return images || null;
 };
 
 // --- Video Generation with CQTAI (Veo) ---

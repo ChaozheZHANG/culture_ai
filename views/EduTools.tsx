@@ -121,7 +121,7 @@ const EduTools: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal }) =>
           .map(m => ({
             role: m.role === MessageRole.USER ? 'user' : 'assistant',
             parts: [{ text: m.text || '' }]
-          }));
+        }));
         const systemPrompt = `${STUDENT_SIMULATOR_PROMPT}. Grade: ${grade}. Topic: ${topic}. Language: ${lang === 'zh' ? 'Chinese' : 'English'}`;
         const text = await generateChatResponse('mimo-v2-flash', historyForApi, userMsg.text || '', systemPrompt);
         setSimMessages(prev => [...prev, { id: Date.now().toString(), role: MessageRole.MODEL, text }]);

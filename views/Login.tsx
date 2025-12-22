@@ -52,7 +52,7 @@ const Login: React.FC<Props> = ({ onLogin, lang }) => {
         : await login(authMethod === 'EMAIL' ? (username || email) : phone, password);
       
       if (authData.success && authData.user) {
-        onLogin({
+      onLogin({
           username: authData.user.username,
           avatar: authData.user.avatar,
           isPro: authData.user.isPro,
@@ -181,13 +181,13 @@ const Login: React.FC<Props> = ({ onLogin, lang }) => {
                           className="w-full bg-white/[0.03] border border-white/10 rounded-xl py-4 pl-12 pr-4 text-white focus:border-bronze/50 transition-all focus:outline-none"
                       />
                     ) : (
-                      <input 
+                    <input 
                           type="email" 
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
                           placeholder={mode === 'LOGIN' ? (username ? username : "邮箱或用户名") : "scholar@academy.edu"} 
-                          className="w-full bg-white/[0.03] border border-white/10 rounded-xl py-4 pl-12 pr-4 text-white focus:border-bronze/50 transition-all focus:outline-none"
-                      />
+                        className="w-full bg-white/[0.03] border border-white/10 rounded-xl py-4 pl-12 pr-4 text-white focus:border-bronze/50 transition-all focus:outline-none"
+                    />
                     )}
                 </div>
 

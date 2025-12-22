@@ -23,6 +23,26 @@ export default defineConfig(({ mode }) => {
               });
             },
           },
+          // ComfyUI API代理
+          '/api/comfyui': {
+            target: 'http://10.2.0.10:8080',
+            changeOrigin: true,
+            rewrite: (path) => path.replace(/^\/api\/comfyui/, '/api'),
+            configure: (proxy, _options) => {
+              proxy.on('error', (err, req, res) => {
+                console.error('ComfyUI Proxy Error:', err);
+                console.error('Request URL:', req.url);
+              });
+              proxy.on('proxyReq', (proxyReq, req, res) => {
+                console.log('ComfyUI Proxying request:', req.method, req.url, '->', proxyReq.path);
+              });
+              proxy.on('proxyRes', (proxyRes, req, res) => {
+                console.log('ComfyUI Proxy response:', proxyRes.statusCode, req.url);
+              });
+            },
+            timeout: 180000, // 3分钟超时
+            ws: false, // 禁用WebSocket代理
+          },
         },
       },
       plugins: [react()],

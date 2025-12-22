@@ -46,7 +46,7 @@ const ChatMessage: React.FC<Props> = ({ message, onSave, onJournal, lang, imageS
         {message.text && (
             <div className={`px-6 py-4 text-sm md:text-base leading-relaxed tracking-wide font-light relative group/text ${isUser ? 'bg-white/10 text-white rounded-2xl rounded-tr-sm' : 'bg-transparent text-gray-300 pl-0 pt-0'}`}>
                {isUser ? (
-                 <p className="whitespace-pre-wrap">{message.text}</p>
+               <p className="whitespace-pre-wrap">{message.text}</p>
                ) : (
                  <div className="prose prose-invert prose-sm max-w-none prose-headings:text-white prose-p:text-gray-300 prose-strong:text-white prose-code:text-bronze prose-pre:bg-white/5 prose-pre:text-gray-300 prose-a:text-bronze hover:prose-a:text-bronze/80 prose-ul:text-gray-300 prose-ol:text-gray-300">
                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
@@ -76,7 +76,7 @@ const ChatMessage: React.FC<Props> = ({ message, onSave, onJournal, lang, imageS
                       onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
                       onClick={() => window.open(imgUrl, '_blank')}
                     />
-                    <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/90 to-transparent flex justify-between items-center opacity-0 group-hover/media:opacity-100 transition-all">
+                <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/90 to-transparent flex justify-between items-center opacity-0 group-hover/media:opacity-100 transition-all">
                       <div className="text-white/40 text-[9px] uppercase tracking-widest font-bold">Image {idx + 1}</div>
                       <div className="flex gap-2">
                         {onJournal && (

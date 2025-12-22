@@ -2,9 +2,9 @@ import React, { useState, useRef, useEffect } from 'react';
 import { ChatMessage, MessageRole, TokenContextType, Language } from '../types';
 import ChatMessageItem from '../components/ChatMessage';
 import { generateChatResponse, generateImage, generateVideo } from '../services/aiService';
-import { DIAOLOU_KNOWLEDGE_BASE, TRANSLATIONS, DIAOLOU_PROMPTS, STYLE_PRESETS } from '../constants';
+import { DIAOLOU_KNOWLEDGE_BASE, TRANSLATIONS, DIAOLOU_PROMPTS } from '../constants';
 import { storage } from '../utils/storage';
-import { MessageSquare, Image as ImageIcon, Video, Send, Loader2, Landmark, X, ChevronRight, Upload, XCircle } from 'lucide-react';
+import { MessageSquare, Image as ImageIcon, Video, Send, Loader2, Landmark, X, ChevronRight, Upload } from 'lucide-react';
 
 interface Props {
   tokenContext: TokenContextType;
@@ -16,7 +16,6 @@ interface Props {
 const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal }) => {
   const t = TRANSLATIONS[lang];
   const prompts = DIAOLOU_PROMPTS[lang];
-  const styles = STYLE_PRESETS.diaolou;
 
   const STORAGE_KEY = 'diaolou';
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
@@ -27,18 +26,19 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [mode, setMode] = useState<'CHAT' | 'IMAGE' | 'VIDEO'>('CHAT');
-  const [selectedStyle, setSelectedStyle] = useState(styles[0]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showGuide, setShowGuide] = useState(messages.length === 0);
   
-  // Nano API 图片生成参数（默认启用并使用最强模型）
-  const [useNano, setUseNano] = useState(true); // 默认启用Nano API
-  const [nanoModel, setNanoModel] = useState<'nano-banana' | 'nano-banana-pro'>('nano-banana-pro'); // 默认使用最强模型
-  const [nanoResolution, setNanoResolution] = useState<'1K' | '2K' | '4K'>('2K'); // 默认使用2K分辨率
-  const [nanoNumImages, setNanoNumImages] = useState(1);
-  const [nanoAspectRatio, setNanoAspectRatio] = useState<'21:9' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '5:4' | '4:5' | '1:1'>('1:1');
+  // 预设的测试英文提示词（包含diaolou关键词）
+  const testPrompts = [
+    'diaolou architectural building, Jiangmen watchtower, Chinese Western fusion style',
+    'diaolou traditional tower, cultural heritage, detailed architectural photography',
+    'diaolou fortress structure, historical architecture, professional photography',
+    'diaolou ancient watchtower, Guangdong province, architectural detail',
+    'diaolou building complex, heritage site, high quality architectural shot'
+  ];
   
-  // 图生图功能：上传的图片
+  // 视频生成功能：上传的图片
   const [uploadedImages, setUploadedImages] = useState<(File | string)[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   
@@ -63,9 +63,6 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
     if (!textToSend.trim() || isLoading) return;
     const cost = mode === 'VIDEO' ? 500 : mode === 'IMAGE' ? 100 : 10;
     if (!tokenContext.consumeTokens(cost)) return;
-    if ((mode === 'IMAGE' || mode === 'VIDEO') && selectedStyle && !textToSend.includes(selectedStyle.prompt)) {
-        textToSend = `${textToSend}, ${selectedStyle.prompt}`;
-    }
     const userMsg: ChatMessage = { id: Date.now().toString(), role: MessageRole.USER, text: textToSend };
     setMessages(prev => [...prev, userMsg]);
     setInput('');
@@ -84,17 +81,8 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
       } else if (mode === 'IMAGE') {
         let imageResult: string | string[] | null = null;
         try {
-          if (useNano) {
-            imageResult = await generateImage(userMsg.text || '', false, true, {
-              model: nanoModel,
-              resolution: nanoResolution,
-              numImages: nanoNumImages,
-              aspectRatio: nanoAspectRatio,
-              filesUrl: uploadedImages.length > 0 ? uploadedImages : undefined
-            });
-          } else {
-            imageResult = await generateImage(userMsg.text || '', false, false);
-          }
+          // 统一使用ComfyUI LoRA API（自动翻译中文提示词为英文）
+          imageResult = await generateImage(userMsg.text || '', false, false);
           
           if (imageResult) {
             responseMsg.image = imageResult;
@@ -155,7 +143,7 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
   };
 
   return (
-    <div className="flex h-full bg-transparent relative text-white/90">
+    <div className="flex h-full bg-obsidian relative text-white/90">
       <div className="flex-1 flex flex-col h-full relative z-10 px-6 py-6">
           <div className="flex-1 glass-card rounded-[2.5rem] flex flex-col overflow-hidden border border-white/5 relative">
                       <div className="px-6 md:px-10 py-6 border-b border-white/5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white/[0.02]">
@@ -216,11 +204,6 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
               </div>
               <div className="p-4 md:p-8 px-4 md:px-10 bg-white/[0.01] border-t border-white/5">
                 <div className="max-w-4xl mx-auto w-full">
-                  {(mode === 'IMAGE' || mode === 'VIDEO') && (
-                      <div className="flex gap-3 mb-6 overflow-x-auto scrollbar-hide py-1">
-                          {styles.map(s => <button key={s.id} onClick={() => setSelectedStyle(s)} className={`px-5 py-2 rounded-full text-[9px] font-bold uppercase tracking-widest border transition-all ${selectedStyle.id === s.id ? 'bg-bronze text-black border-bronze' : 'bg-white/5 text-white/40 border-white/10'}`}>{s.label}</button>)}
-                      </div>
-                  )}
                   {mode === 'VIDEO' && (
                       <div className="bg-white/[0.03] rounded-2xl p-6 mb-6 border border-white/5 space-y-4">
                           <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">
@@ -305,113 +288,28 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
                       </div>
                   )}
                   {mode === 'IMAGE' && (
-                      <div className="bg-white/[0.03] rounded-2xl p-6 mb-6 border border-white/5 space-y-4">
-                          <div className="flex items-center gap-3 mb-4">
-                              <input 
-                                  type="checkbox" 
-                                  id="use-nano" 
-                                  checked={useNano} 
-                                  onChange={(e) => setUseNano(e.target.checked)}
-                                  className="w-4 h-4 rounded border-white/20 bg-white/5 text-bronze focus:ring-bronze"
-                              />
-                              <label htmlFor="use-nano" className="text-sm font-bold text-white uppercase tracking-wider cursor-pointer">
-                                  {lang === 'zh' ? '使用 Nano API (高质量)' : 'Use Nano API (High Quality)'}
-                              </label>
-                          </div>
-                          
-                          {/* 图生图功能：图片上传 */}
-                          {useNano && (
-                            <div className="border-t border-white/5 pt-4 space-y-3">
-                              <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">
-                                {lang === 'zh' ? '图生图：上传参考图片（可选）' : 'Image-to-Image: Upload Reference Images (Optional)'}
-                              </label>
-                              <input
-                                ref={fileInputRef}
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                onChange={(e) => {
-                                  const files = Array.from(e.target.files || []);
-                                  setUploadedImages(prev => [...prev, ...files]);
-                                }}
-                                className="hidden"
-                              />
-                              <div className="flex items-center gap-3">
-                                <button
-                                  onClick={() => fileInputRef.current?.click()}
-                                  className="px-4 py-2 bg-white/5 border border-white/10 rounded-xl text-white text-sm hover:bg-white/10 transition-all flex items-center gap-2"
-                                >
-                                  <Upload size={16} />
-                                  <span>{lang === 'zh' ? '上传图片' : 'Upload Images'}</span>
-                                </button>
-                                {uploadedImages.length > 0 && (
+                      <div className="bg-white/[0.03] rounded-xl p-4 mb-4 border border-white/5">
+                          <label className="block text-[10px] text-white/50 uppercase tracking-widest mb-2">
+                              {lang === 'zh' ? '测试提示词' : 'Test Prompts'}
+                          </label>
+                          <div className="flex flex-wrap gap-1.5 mb-2">
+                              {testPrompts.map((testPrompt, idx) => (
                                   <button
-                                    onClick={() => setUploadedImages([])}
-                                    className="px-4 py-2 bg-cinnabar/20 border border-cinnabar/30 rounded-xl text-cinnabar text-sm hover:bg-cinnabar/30 transition-all"
+                                      key={idx}
+                                      onClick={() => handleSend(testPrompt)}
+                                      disabled={isLoading}
+                                      className="px-3 py-1.5 bg-white/5 border border-white/10 rounded text-white text-[10px] hover:bg-bronze/20 hover:border-bronze/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                      title={testPrompt}
                                   >
-                                    {lang === 'zh' ? '清除' : 'Clear'}
+                                      {idx + 1}
                                   </button>
-                                )}
-                              </div>
-                              {uploadedImages.length > 0 && (
-                                <div className="grid grid-cols-4 gap-2 mt-3">
-                                  {uploadedImages.map((img, idx) => (
-                                    <div key={idx} className="relative group">
-                                      <img
-                                        src={img instanceof File ? URL.createObjectURL(img) : img}
-                                        alt={`Reference ${idx + 1}`}
-                                        className="w-full h-20 object-cover rounded-lg border border-white/10"
-                                      />
-                                      <button
-                                        onClick={() => setUploadedImages(prev => prev.filter((_, i) => i !== idx))}
-                                        className="absolute -top-1 -right-1 p-1 bg-cinnabar/80 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-                                      >
-                                        <XCircle size={14} className="text-white" />
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                          {useNano && (
-                              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                  <div>
-                                      <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">{lang === 'zh' ? '模型' : 'Model'}</label>
-                                      <select value={nanoModel} onChange={(e) => setNanoModel(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-bronze">
-                                          <option value="nano-banana">nano-banana</option>
-                                          <option value="nano-banana-pro">nano-banana-pro</option>
-                                      </select>
-                                  </div>
-                                  <div>
-                                      <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">{lang === 'zh' ? '分辨率' : 'Resolution'}</label>
-                                      <select value={nanoResolution} onChange={(e) => setNanoResolution(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-bronze">
-                                          <option value="1K">1K</option>
-                                          <option value="2K">2K</option>
-                                          <option value="4K">4K</option>
-                                      </select>
-                                  </div>
-                                  <div>
-                                      <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">{lang === 'zh' ? '数量' : 'Count'}</label>
-                                      <input type="number" min="1" max="4" value={nanoNumImages} onChange={(e) => setNanoNumImages(Math.min(4, Math.max(1, parseInt(e.target.value) || 1)))} className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-bronze" />
-                                  </div>
-                                  <div>
-                                      <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">{lang === 'zh' ? '比例' : 'Aspect'}</label>
-                                      <select value={nanoAspectRatio} onChange={(e) => setNanoAspectRatio(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-white text-sm focus:outline-none focus:border-bronze">
-                                          <option value="1:1">1:1</option>
-                                          <option value="16:9">16:9</option>
-                                          <option value="9:16">9:16</option>
-                                          <option value="4:3">4:3</option>
-                                          <option value="3:4">3:4</option>
-                                          <option value="3:2">3:2</option>
-                                          <option value="2:3">2:3</option>
-                                          <option value="21:9">21:9</option>
-                                          <option value="5:4">5:4</option>
-                                          <option value="4:5">4:5</option>
-                                      </select>
-                                  </div>
-                              </div>
-                          )}
+                              ))}
+                          </div>
+                          <div className="text-[10px] text-white/40">
+                              {lang === 'zh' 
+                                ? '💡 可直接输入中文提示词，系统会自动翻译为英文' 
+                                : '💡 Enter Chinese prompts, auto-translated to English'}
+                          </div>
                       </div>
                   )}
                   <div className="relative group">

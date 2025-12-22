@@ -4,7 +4,7 @@ import ChatMessageItem from '../components/ChatMessage';
 import { generateChatResponse, generateImage } from '../services/aiService';
 import { HISTORY_KNOWLEDGE_BASE, TRANSLATIONS, HISTORY_PROMPTS, STYLE_PRESETS } from '../constants';
 import { storage } from '../utils/storage';
-import { MessageSquare, Image as ImageIcon, Send, Loader2, ScrollText, X, ChevronRight, Upload, XCircle, FolderOpen, ChevronDown, ChevronUp, Settings } from 'lucide-react';
+import { MessageSquare, Image as ImageIcon, Send, Loader2, ScrollText, X, ChevronRight } from 'lucide-react';
 
 interface Props {
   tokenContext: TokenContextType;
@@ -29,59 +29,14 @@ const HistoryModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
   const [selectedStyle, setSelectedStyle] = useState(styles[0]);
   const scrollRef = useRef<HTMLDivElement>(null);
   
-  // Nano API 图片生成参数（默认启用并使用最强模型）
-  const [useNano, setUseNano] = useState(true); // 默认启用Nano API
-  const [nanoModel, setNanoModel] = useState<'nano-banana' | 'nano-banana-pro'>('nano-banana-pro'); // 默认使用最强模型
-  const [nanoResolution, setNanoResolution] = useState<'1K' | '2K' | '4K'>('2K'); // 默认使用2K分辨率
-  const [nanoNumImages, setNanoNumImages] = useState(1);
-  const [nanoAspectRatio, setNanoAspectRatio] = useState<'21:9' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '5:4' | '4:5' | '1:1'>('1:1');
-  
-  // 图生图功能：上传的图片和预设图片
-  const [uploadedImages, setUploadedImages] = useState<(File | string)[]>([]);
-  const [showPresetImages, setShowPresetImages] = useState(false);
-  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false); // 高级选项折叠状态
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  
-  // 预设的抗战历史图片列表（LoRA训练参考图片）
-  // 这些图片作为图生图的参考，可以模拟LoRA模型的效果
-  const presetImages = [
-    '/pic/kangzhan/微信图片_20251218035234_725_42.png',
-    '/pic/kangzhan/微信图片_20251218030028_697_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030029_698_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030031_699_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030032_700_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030033_701_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030035_702_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030036_703_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030038_704_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030039_705_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030040_706_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030042_707_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030043_708_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030044_709_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030046_710_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030047_711_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030049_712_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030050_713_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030051_714_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030053_715_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030054_716_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030055_717_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030057_718_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030058_719_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030100_720_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030101_721_42.jpg',
-    '/pic/kangzhan/微信图片_20251218030103_722_42.jpg',
+  // 预设的测试英文提示词（包含kangzhan关键词）
+  const testPrompts = [
+    'kangzhan soldier portrait, 1940s China, black and white, historical photograph',
+    'kangzhan battlefield scene, war of resistance, sepia tone, vintage style',
+    'kangzhan civilian hero, 1940s era, documentary style, film grain',
+    'kangzhan military uniform, Chinese soldier, wartime photography, gritty realism',
+    'kangzhan old street, 1940s Chinese city, historical photo, nostalgic atmosphere'
   ];
-  
-  // 默认选择一张参考图片作为LoRA风格参考（图生图）
-  useEffect(() => {
-    // 如果是图片生成模式且还没有选择参考图片，默认选择第一张
-    if (mode === 'IMAGE' && uploadedImages.length === 0 && presetImages.length > 0) {
-      // 可以选择默认使用参考图片，或者让用户手动选择
-      // 这里我们默认不自动选择，让用户主动选择以获得更好的控制
-    }
-  }, [mode]);
 
   useEffect(() => {
     if (messages.length > 0) {
@@ -118,17 +73,8 @@ const HistoryModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
       } else if (mode === 'IMAGE') {
         let imageResult: string | string[] | null = null;
         try {
-          if (useNano) {
-            imageResult = await generateImage(userMsg.text || '', true, true, {
-              model: nanoModel,
-              resolution: nanoResolution,
-              numImages: nanoNumImages,
-              aspectRatio: nanoAspectRatio,
-              filesUrl: uploadedImages.length > 0 ? uploadedImages : undefined
-            });
-          } else {
-            imageResult = await generateImage(userMsg.text || '', true, false);
-          }
+          // 统一使用ComfyUI LoRA API（自动翻译中文提示词为英文）
+          imageResult = await generateImage(userMsg.text || '', true, false);
           
           if (imageResult) {
             responseMsg.image = imageResult;
@@ -231,179 +177,29 @@ const HistoryModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
                       </div>
                   )}
                   {mode === 'IMAGE' && (
-                      <div className="bg-white/[0.03] rounded-2xl border border-white/5 mb-6 overflow-hidden">
-                          {/* 基础设置 - 始终可见 */}
-                          <div className="p-4 flex items-center justify-between">
-                              <div className="flex items-center gap-3">
-                                  <input 
-                                      type="checkbox" 
-                                      id="use-nano-history" 
-                                      checked={useNano} 
-                                      onChange={(e) => setUseNano(e.target.checked)}
-                                      className="w-4 h-4 rounded border-white/20 bg-white/5 text-cinnabar focus:ring-cinnabar"
-                                  />
-                                  <label htmlFor="use-nano-history" className="text-sm font-bold text-white uppercase tracking-wider cursor-pointer">
-                                      {lang === 'zh' ? 'Nano API (高质量)' : 'Nano API (High Quality)'}
-                                  </label>
+                      <div className="bg-white/[0.03] rounded-2xl p-6 mb-6 border border-white/5">
+                          <div className="mb-4">
+                              <label className="block text-xs text-white/60 uppercase tracking-widest mb-3">
+                                  {lang === 'zh' ? '测试提示词（英文，包含kangzhan关键词）' : 'Test Prompts (English, with kangzhan keyword)'}
+                              </label>
+                              <div className="flex flex-wrap gap-2">
+                                  {testPrompts.map((testPrompt, idx) => (
+                                      <button
+                                          key={idx}
+                                          onClick={() => handleSend(testPrompt)}
+                                          disabled={isLoading}
+                                          className="px-4 py-2 bg-white/5 border border-white/10 rounded-lg text-white text-xs hover:bg-cinnabar/20 hover:border-cinnabar/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                      >
+                                          {testPrompt}
+                                      </button>
+                                  ))}
                               </div>
-                              {useNano && (
-                                  <button
-                                      onClick={() => setShowAdvancedOptions(!showAdvancedOptions)}
-                                      className="flex items-center gap-2 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-white/60 hover:text-white transition-colors"
-                                  >
-                                      <Settings size={14} />
-                                      {showAdvancedOptions ? (lang === 'zh' ? '收起' : 'Hide') : (lang === 'zh' ? '高级设置' : 'Advanced')}
-                                      {showAdvancedOptions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                                  </button>
-                              )}
                           </div>
-
-                          {/* 高级选项 - 可折叠 */}
-                          {useNano && showAdvancedOptions && (
-                              <div className="border-t border-white/5 p-4 space-y-4">
-                                  {/* LoRA风格参考 - 紧凑版 */}
-                                  <div>
-                                      <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-2">
-                                          {lang === 'zh' ? 'LoRA风格参考图片' : 'LoRA Style Reference'}
-                                      </label>
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                          <input
-                                              ref={fileInputRef}
-                                              type="file"
-                                              accept="image/*"
-                                              multiple
-                                              onChange={(e) => {
-                                                const files = Array.from(e.target.files || []);
-                                                setUploadedImages(prev => [...prev, ...files]);
-                                              }}
-                                              className="hidden"
-                                          />
-                                          <button
-                                              onClick={() => fileInputRef.current?.click()}
-                                              className="px-3 py-1.5 bg-white/5 border border-white/10 rounded-lg text-white text-xs hover:bg-white/10 transition-all flex items-center gap-1.5"
-                                          >
-                                              <Upload size={14} />
-                                              <span>{lang === 'zh' ? '上传' : 'Upload'}</span>
-                                          </button>
-                                          <button
-                                              onClick={() => setShowPresetImages(!showPresetImages)}
-                                              className={`px-3 py-1.5 border rounded-lg text-xs transition-all flex items-center gap-1.5 ${
-                                                  showPresetImages 
-                                                    ? 'bg-cinnabar/20 border-cinnabar/30 text-cinnabar' 
-                                                    : 'bg-white/5 border-white/10 text-white hover:bg-white/10'
-                                              }`}
-                                          >
-                                              <FolderOpen size={14} />
-                                              <span>{lang === 'zh' ? '预设' : 'Presets'}</span>
-                                          </button>
-                                          {uploadedImages.length > 0 && (
-                                              <button
-                                                  onClick={() => setUploadedImages([])}
-                                                  className="px-3 py-1.5 bg-cinnabar/20 border border-cinnabar/30 rounded-lg text-cinnabar text-xs hover:bg-cinnabar/30 transition-all"
-                                              >
-                                                  {lang === 'zh' ? '清除' : 'Clear'} ({uploadedImages.length})
-                                              </button>
-                                          )}
-                                      </div>
-                                      
-                                      {/* 预设图片选择器 - 紧凑版 */}
-                                      {showPresetImages && (
-                                          <div className="grid grid-cols-6 gap-1.5 p-2 bg-black/20 rounded-lg mt-2 max-h-40 overflow-y-auto">
-                                              {presetImages.map((imgPath, idx) => {
-                                                  const isSelected = uploadedImages.includes(imgPath);
-                                                  return (
-                                                      <div
-                                                          key={idx}
-                                                          onClick={() => {
-                                                              if (isSelected) {
-                                                                  setUploadedImages(prev => prev.filter(img => img !== imgPath));
-                                                              } else {
-                                                                  setUploadedImages(prev => [...prev, imgPath]);
-                                                              }
-                                                          }}
-                                                          className={`relative cursor-pointer rounded overflow-hidden border transition-all ${
-                                                              isSelected ? 'border-cinnabar shadow-md shadow-cinnabar/30' : 'border-white/10 hover:border-white/30'
-                                                          }`}
-                                                      >
-                                                          <img
-                                                              src={imgPath}
-                                                              alt={`Preset ${idx + 1}`}
-                                                              className="w-full h-12 object-cover"
-                                                          />
-                                                          {isSelected && (
-                                                              <div className="absolute inset-0 bg-cinnabar/30 flex items-center justify-center">
-                                                                  <div className="w-4 h-4 bg-cinnabar rounded-full flex items-center justify-center">
-                                                                      <X size={10} className="text-white" />
-                                                                  </div>
-                                                              </div>
-                                                          )}
-                                                      </div>
-                                                  );
-                                              })}
-                                          </div>
-                                      )}
-                                      
-                                      {/* 已选择的图片预览 - 紧凑版 */}
-                                      {uploadedImages.length > 0 && (
-                                          <div className="flex gap-1.5 mt-2 overflow-x-auto scrollbar-hide">
-                                              {uploadedImages.map((img, idx) => (
-                                                  <div key={idx} className="relative group flex-shrink-0">
-                                                      <img
-                                                          src={img instanceof File ? URL.createObjectURL(img) : img}
-                                                          alt={`Reference ${idx + 1}`}
-                                                          className="w-16 h-16 object-cover rounded border border-white/10"
-                                                      />
-                                                      <button
-                                                          onClick={() => setUploadedImages(prev => prev.filter((_, i) => i !== idx))}
-                                                          className="absolute -top-1 -right-1 p-0.5 bg-cinnabar/90 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"
-                                                      >
-                                                          <XCircle size={12} className="text-white" />
-                                                      </button>
-                                                  </div>
-                                              ))}
-                                          </div>
-                                      )}
-                                  </div>
-
-                                  {/* 参数设置 - 紧凑版 */}
-                                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 border-t border-white/5">
-                                      <div>
-                                          <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-1.5">{lang === 'zh' ? '模型' : 'Model'}</label>
-                                          <select value={nanoModel} onChange={(e) => setNanoModel(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-cinnabar">
-                                              <option value="nano-banana">nano-banana</option>
-                                              <option value="nano-banana-pro">nano-banana-pro</option>
-                                          </select>
-                                      </div>
-                                      <div>
-                                          <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-1.5">{lang === 'zh' ? '分辨率' : 'Resolution'}</label>
-                                          <select value={nanoResolution} onChange={(e) => setNanoResolution(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-cinnabar">
-                                              <option value="1K">1K</option>
-                                              <option value="2K">2K</option>
-                                              <option value="4K">4K</option>
-                                          </select>
-                                      </div>
-                                      <div>
-                                          <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-1.5">{lang === 'zh' ? '数量' : 'Count'}</label>
-                                          <input type="number" min="1" max="4" value={nanoNumImages} onChange={(e) => setNanoNumImages(Math.min(4, Math.max(1, parseInt(e.target.value) || 1)))} className="w-full bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-cinnabar" />
-                                      </div>
-                                      <div>
-                                          <label className="block text-[10px] text-white/40 uppercase tracking-widest mb-1.5">{lang === 'zh' ? '比例' : 'Aspect'}</label>
-                                          <select value={nanoAspectRatio} onChange={(e) => setNanoAspectRatio(e.target.value as any)} className="w-full bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-cinnabar">
-                                              <option value="1:1">1:1</option>
-                                              <option value="16:9">16:9</option>
-                                              <option value="9:16">9:16</option>
-                                              <option value="4:3">4:3</option>
-                                              <option value="3:4">3:4</option>
-                                              <option value="3:2">3:2</option>
-                                              <option value="2:3">2:3</option>
-                                              <option value="21:9">21:9</option>
-                                              <option value="5:4">5:4</option>
-                                              <option value="4:5">4:5</option>
-                                          </select>
-                                      </div>
-                                  </div>
-                              </div>
-                          )}
+                          <div className="text-xs text-white/40 mt-4 pt-4 border-t border-white/5">
+                              {lang === 'zh' 
+                                ? '💡 提示：您也可以直接在下方输入框输入中文提示词，系统会自动翻译为英文并调用ComfyUI LoRA API生成图片' 
+                                : '💡 Tip: You can also enter Chinese prompts in the input below, the system will automatically translate to English and call ComfyUI LoRA API'}
+                          </div>
                       </div>
                   )}
                   <div className="relative group">

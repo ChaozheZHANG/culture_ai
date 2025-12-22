@@ -28,7 +28,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentView, setView, tokens, lang, s
   return (
     <div className="w-64 md:w-80 h-full flex flex-col z-30 p-4 md:p-6">
       <div className="flex-1 glass-card rounded-[2.5rem] border border-white/5 flex flex-col overflow-hidden relative">
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-32 h-32 bg-bronze/10 blur-[60px] pointer-events-none"></div>
+        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-32 h-32 bg-bronze/10 blur-[60px] pointer-events-none z-0"></div>
 
         <div className="p-8 pb-4 text-center">
           <div className="inline-flex flex-col items-center group cursor-pointer" onClick={() => setView(AppView.HOME)}>
@@ -40,14 +40,30 @@ const Sidebar: React.FC<SidebarProps> = ({ currentView, setView, tokens, lang, s
           </div>
         </div>
 
-        <nav className="flex-1 px-2 md:px-4 py-6 md:py-8 space-y-2 overflow-y-auto custom-scrollbar">
+        <nav className="flex-1 px-2 md:px-4 py-6 md:py-8 space-y-2 overflow-y-auto custom-scrollbar relative z-10">
           {menuItems.map((item) => {
             const isActive = currentView === item.id;
             return (
-              <button key={item.id} onClick={() => setView(item.id)} className={`w-full flex items-center space-x-4 px-5 py-4 rounded-2xl transition-all duration-300 relative group ${isActive ? 'bg-white/[0.03] text-white' : 'text-white/40 hover:text-white hover:bg-white/[0.02]'}`}>
-                {isActive && <div className="absolute left-0 w-1.5 h-6 bg-bronze rounded-r-full shadow-[0_0_15px_#A37E2C]"></div>}
-                <span className={`${isActive ? (item.id === AppView.VETERAN ? 'text-cinnabar' : 'text-bronze') : 'group-hover:text-bronze/80'} transition-colors`}>{item.icon}</span>
-                <span className="text-sm tracking-wide font-light">{item.label}</span>
+              <button 
+                key={item.id} 
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  console.log('Sidebar menu item clicked:', item.id, item.label, 'Current view:', currentView);
+                  try {
+                    setView(item.id);
+                    console.log('setView called successfully');
+                  } catch (error) {
+                    console.error('Error calling setView:', error);
+                  }
+                }} 
+                className={`w-full flex items-center space-x-4 px-5 py-4 rounded-2xl transition-all duration-300 relative group z-20 cursor-pointer ${isActive ? 'bg-white/[0.03] text-white' : 'text-white/40 hover:text-white hover:bg-white/[0.02]'}`}
+                style={{ pointerEvents: 'auto', position: 'relative', zIndex: 20 }}
+              >
+                {isActive && <div className="absolute left-0 w-1.5 h-6 bg-bronze rounded-r-full shadow-[0_0_15px_#A37E2C] pointer-events-none"></div>}
+                <span className={`${isActive ? (item.id === AppView.VETERAN ? 'text-cinnabar' : 'text-bronze') : 'group-hover:text-bronze/80'} transition-colors pointer-events-none`}>{item.icon}</span>
+                <span className="text-sm tracking-wide font-light pointer-events-none">{item.label}</span>
               </button>
             );
           })}

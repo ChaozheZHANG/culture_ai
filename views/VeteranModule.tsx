@@ -76,8 +76,8 @@ const VeteranModule: React.FC<Props> = ({ lang }) => {
         .filter(m => m.text)
         .map(m => ({
           role: m.role === MessageRole.USER ? 'user' : 'assistant',
-          parts: [{ text: m.text || '' }]
-        }));
+        parts: [{ text: m.text || '' }]
+      }));
 
       const text = await generateChatResponse('mimo-v2-flash', history, userMsg.text || '', VETERAN_SYSTEM_PROMPT);
       
@@ -186,12 +186,12 @@ const VeteranModule: React.FC<Props> = ({ lang }) => {
                     messages.map((m) => (
                         <div key={m.id} className="animate-fade-in">
                             <ChatMessageItem message={m} lang={lang} />
-                            {m.role === MessageRole.MODEL && (
+                                {m.role === MessageRole.MODEL && (
                                 <div className="flex items-center gap-3 mt-2 ml-12 text-cinnabar/40">
-                                    <Volume2 size={14} className={isSpeaking ? 'animate-pulse' : ''} />
-                                    <span className="text-[9px] font-bold uppercase tracking-widest">Audio Synchronized</span>
-                                </div>
-                            )}
+                                        <Volume2 size={14} className={isSpeaking ? 'animate-pulse' : ''} />
+                                        <span className="text-[9px] font-bold uppercase tracking-widest">Audio Synchronized</span>
+                                    </div>
+                                )}
                         </div>
                     ))
                 )}

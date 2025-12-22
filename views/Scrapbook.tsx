@@ -51,7 +51,7 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
   const handleExport = async () => {
     if (!exportRef.current || entries.length === 0) return;
     
-    setIsExporting(true);
+      setIsExporting(true);
     try {
       // 临时显示导出区域并等待渲染完成
       const exportEl = exportRef.current as HTMLElement;
@@ -95,7 +95,7 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
         exportRef.current.style.display = 'none';
       }
     } finally {
-      setIsExporting(false);
+          setIsExporting(false);
     }
   };
 
@@ -171,7 +171,7 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
                     entries.map((entry, idx) => {
                         const isEditing = editingId === entry.id;
                         return (
-                            <div key={entry.id} className="group relative flex flex-col md:flex-row gap-10 p-10 glass-card rounded-[3rem] border border-white/5 animate-fade-in hover:border-bronze/20 transition-all">
+                        <div key={entry.id} className="group relative flex flex-col md:flex-row gap-10 p-10 glass-card rounded-[3rem] border border-white/5 animate-fade-in hover:border-bronze/20 transition-all">
                                 <div className="absolute top-6 right-6 opacity-0 group-hover:opacity-100 transition-opacity flex gap-2">
                                     {!isEditing ? (
                                         <>
@@ -208,11 +208,11 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
                                             </button>
                                         </>
                                     )}
-                                </div>
+                            </div>
 
-                                {entry.imageUrl && (
+                            {entry.imageUrl && (
                                     <div className="w-full md:w-5/12 aspect-[3/4] rounded-[2rem] overflow-hidden border border-white/10 bg-ink group/image relative">
-                                        <img src={entry.imageUrl} className="w-full h-full object-cover grayscale hover:grayscale-0 transition-all duration-1000" alt="Journal"/>
+                                    <img src={entry.imageUrl} className="w-full h-full object-cover grayscale hover:grayscale-0 transition-all duration-1000" alt="Journal"/>
                                         <button 
                                             onClick={() => window.open(entry.imageUrl, '_blank')}
                                             className="absolute top-3 right-3 opacity-0 group-hover/image:opacity-100 transition-opacity p-2 bg-black/50 backdrop-blur-sm rounded-lg text-white hover:bg-bronze hover:text-black"
@@ -220,15 +220,15 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
                                         >
                                             <ImageIcon size={16} />
                                         </button>
-                                    </div>
-                                )}
+                                </div>
+                            )}
 
-                                <div className="flex-1 space-y-6">
-                                    <div className="flex items-center gap-4 text-bronze">
-                                        <span className="text-4xl font-serif italic opacity-30">#{String(idx + 1).padStart(2, '0')}</span>
-                                        <div className="h-px flex-1 bg-white/5"></div>
-                                        <span className="text-[10px] font-bold uppercase tracking-widest opacity-60">{new Date(entry.timestamp).toLocaleDateString()}</span>
-                                    </div>
+                            <div className="flex-1 space-y-6">
+                                <div className="flex items-center gap-4 text-bronze">
+                                    <span className="text-4xl font-serif italic opacity-30">#{String(idx + 1).padStart(2, '0')}</span>
+                                    <div className="h-px flex-1 bg-white/5"></div>
+                                    <span className="text-[10px] font-bold uppercase tracking-widest opacity-60">{new Date(entry.timestamp).toLocaleDateString()}</span>
+                                </div>
                                     
                                     {isEditing ? (
                                         <input
@@ -239,7 +239,7 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
                                             placeholder={lang === 'zh' ? '标题' : 'Title'}
                                         />
                                     ) : (
-                                        <h3 className="text-3xl font-serif font-bold text-white tracking-tight leading-tight">{entry.title}</h3>
+                                <h3 className="text-3xl font-serif font-bold text-white tracking-tight leading-tight">{entry.title}</h3>
                                     )}
 
                                     {isEditing ? (
@@ -256,7 +256,7 @@ const Scrapbook: React.FC<Props> = ({ entries, setEntries, lang }) => {
                                             title={lang === 'zh' ? '点击编辑' : 'Click to edit'}
                                         >
                                             <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                                {entry.content}
+                                    {entry.content}
                                             </ReactMarkdown>
                                         </div>
                                     )}
