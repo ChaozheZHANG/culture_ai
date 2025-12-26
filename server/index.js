@@ -1,14 +1,21 @@
 // 简单的JWT认证服务器示例
 // 运行: node server/index.js
-// 需要先安装: npm install express jsonwebtoken bcryptjs cors
+// 需要先安装: npm install express jsonwebtoken bcryptjs cors http-proxy-middleware
 
-const express = require('express');
-const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
-const cors = require('cors');
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import cors from 'cors';
+import { createProxyMiddleware } from 'http-proxy-middleware';
 
 const app = express();
-app.use(cors({ origin: 'http://localhost:3000', credentials: true }));
+// CORS 配置 - 允许所有来源（开发环境）
+app.use(cors({ 
+  origin: true, // 允许所有来源
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Accept']
+}));
 app.use(express.json());
 
 const JWT_SECRET = process.env.JWT_SECRET || 'heritage-ai-secret-key-2024';
@@ -162,6 +169,76 @@ app.post('/api/auth/verify', (req, res) => {
   }
 });
 
+// ComfyUI API 代理 - 在服务器端直接连接
+const COMFYUI_API_SERVER = process.env.COMFYUI_API_SERVER || 'http://localhost:8080';
+const COMFYUI_VIEW_SERVER = process.env.COMFYUI_VIEW_SERVER || 'http://localhost:8188';
+
+// ComfyUI API 代理 - 使用更明确的配置
+const comfyuiProxy = createProxyMiddleware({
+  target: COMFYUI_API_SERVER,
+  changeOrigin: true,
+  secure: false,
+  pathRewrite: (path, req) => {
+    // Express 已经去掉了 /api/comfyui 前缀，所以 path 直接是 /generate
+    // 我们需要将其重写为 /api/generate
+    const newPath = path.startsWith('/') ? `/api${path}` : `/api/${path}`;
+    console.log(`[Proxy] Path rewrite: ${path} -> ${newPath}`);
+    return newPath;
+  },
+  onError: (err, req, res) => {
+    console.error('[Proxy Error]', err.message);
+    console.error('[Proxy Error] Request URL:', req.url);
+    console.error('[Proxy Error] Error code:', err.code);
+    console.error('[Proxy Error] Target:', COMFYUI_API_SERVER);
+    if (!res.headersSent) {
+      let errorMessage = 'ComfyUI API 连接失败';
+      if (err.code === 'ECONNREFUSED') {
+        errorMessage = `无法连接到 ComfyUI 服务器 (${COMFYUI_API_SERVER})。请检查服务器是否运行。`;
+      } else if (err.code === 'ETIMEDOUT') {
+        errorMessage = `连接 ComfyUI 服务器超时 (${COMFYUI_API_SERVER})。`;
+      } else if (err.message) {
+        errorMessage = `代理错误: ${err.message}`;
+      }
+      res.status(504).json({ 
+        error: errorMessage,
+        message: err.message,
+        code: err.code,
+        target: COMFYUI_API_SERVER,
+        requestUrl: req.url
+      });
+    }
+  },
+  onProxyReq: (proxyReq, req, res) => {
+    const originalPath = req.url;
+    const newPath = originalPath.replace(/^\/api\/comfyui/, '/api');
+    console.log(`[Proxy Request] ${req.method} ${originalPath}`);
+    console.log(`[Proxy Request] -> ${COMFYUI_API_SERVER}${newPath}`);
+  },
+  onProxyRes: (proxyRes, req, res) => {
+    console.log(`[Proxy Response] ${proxyRes.statusCode} ${req.url}`);
+  },
+  timeout: 180000,
+  proxyTimeout: 180000
+});
+
+app.use('/api/comfyui', comfyuiProxy);
+
+// ComfyUI 图片服务器代理
+app.use('/comfyui-view', createProxyMiddleware({
+  target: COMFYUI_VIEW_SERVER,
+  changeOrigin: true,
+  pathRewrite: {
+    '^/comfyui-view': ''
+  },
+  onError: (err, req, res) => {
+    console.error('ComfyUI View Proxy Error:', err.message);
+    res.status(500).json({ 
+      error: 'ComfyUI 图片服务器连接失败', 
+      message: err.message 
+    });
+  }
+}));
+
 // 健康检查
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', users: users.length });
@@ -173,5 +250,8 @@ app.listen(PORT, () => {
   console.log(`   POST /api/auth/register`);
   console.log(`   POST /api/auth/login`);
   console.log(`   POST /api/auth/verify`);
+  console.log(`\n🎨 ComfyUI API Proxy:`);
+  console.log(`   API: /api/comfyui -> ${COMFYUI_API_SERVER}`);
+  console.log(`   View: /comfyui-view -> ${COMFYUI_VIEW_SERVER}`);
 });
 

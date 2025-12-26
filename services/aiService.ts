@@ -8,12 +8,13 @@ const NANO_API_KEY = 'sk-25fccb02d4fc4f168a0abcbec630a07aM7kVaslJLkrXc0Gr';
 const NANO_API_BASE = 'https://api.cqtai.com';
 
 // ComfyUI LoRA API 配置
-// 开发环境使用代理，生产环境直接调用（注意：生产环境可能需要后端代理或配置CORS）
-// Vite代理会将 /api/comfyui 重写为 /api 并转发到 http://10.2.0.10:8080
+// 通过后端服务器代理访问 ComfyUI API（避免 CORS 问题）
+// 后端服务器在 3001 端口，会将 /api/comfyui 代理到 http://localhost:8080
 const isDev = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.port === '3000');
+const BACKEND_SERVER = 'http://localhost:3001';
 const COMFYUI_API_BASE = isDev
-  ? '/api/comfyui'  
-  : 'http://10.2.0.10:8080';
+  ? `${BACKEND_SERVER}/api/comfyui`  // 通过后端服务器代理
+  : 'http://localhost:8080';
 // API端点：https://api.xiaomimimo.com/v1/chat/completions
 // 优先使用代理，避免CORS问题
 // 开发环境使用代理，生产环境直接调用（生产环境需要后端代理或CORS支持）
@@ -54,22 +55,32 @@ export const generateChatResponse = async (
       messageCount: requestMessages.length
     });
 
-    const response = await fetch(`${XIAOMIMIMO_API_BASE}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${XIAOMIMIMO_API_KEY}`,
-        'Accept': 'application/json',
-        'api-key': XIAOMIMIMO_API_KEY  // 也添加api-key方式支持
-      },
-      body: JSON.stringify({
-        model: modelName || 'mimo-v2-flash',  // 使用xiaomimimo支持的模型
-        messages: requestMessages,
-        temperature: 0.7,
-        max_tokens: 2000,
-        stream: false
-      })
-    });
+    // 创建超时控制器，避免请求卡住（30秒超时）
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    
+    let response: Response;
+    try {
+      response = await fetch(`${XIAOMIMIMO_API_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${XIAOMIMIMO_API_KEY}`,
+          'Accept': 'application/json',
+          'api-key': XIAOMIMIMO_API_KEY  // 也添加api-key方式支持
+        },
+        body: JSON.stringify({
+          model: modelName || 'mimo-v2-flash',  // 使用xiaomimimo支持的模型
+          messages: requestMessages,
+          temperature: 0.7,
+          max_tokens: 1500,  // 优化：减少max_tokens，加快响应速度
+          stream: false
+        }),
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
 
     console.log('API Response Status:', response.status, response.statusText);
 
@@ -104,6 +115,11 @@ export const generateChatResponse = async (
     
     // 提供更详细的错误信息
     const errorMessage = error?.message || '未知错误';
+    
+    // 如果是超时错误
+    if (error.name === 'AbortError' || errorMessage.includes('timeout') || errorMessage.includes('超时')) {
+      return `⚠️ 请求超时：API响应时间过长（超过30秒）。\n\n可能原因：\n1. 网络连接较慢\n2. API服务器负载较高\n3. 历史消息过多\n\n建议：\n- 检查网络连接\n- 稍后重试\n- 如果持续出现，可以尝试清除对话历史重新开始`;
+    }
     
     // 如果是网络错误或CORS错误，提供备用方案
     if (errorMessage.includes('CORS') || errorMessage.includes('网络') || errorMessage.includes('fetch')) {
@@ -342,6 +358,7 @@ export const generateImageComfyUI = async (
     width?: number;
     height?: number;
     steps?: number;
+    baseModel?: string; // 底层模型名称，如 "hunyuan_dit_1.2.safetensors"
   }
 ): Promise<string[] | null> => {
   try {
@@ -395,6 +412,12 @@ export const generateImageComfyUI = async (
       requestBody.negative_prompt = negativePrompt.trim();
     }
     
+    // 如果指定了底层模型，添加到请求中
+    if (options?.baseModel && options.baseModel.trim()) {
+      requestBody.base_model = options.baseModel.trim();
+      console.log('使用底层模型:', options.baseModel);
+    }
+    
     console.log('ComfyUI API Request Body:', JSON.stringify(requestBody, null, 2));
 
     // 提交生成任务
@@ -419,13 +442,28 @@ export const generateImageComfyUI = async (
       }
     } catch (fetchError: any) {
       console.error('ComfyUI API Fetch Error:', fetchError);
+      console.error('Fetch Error Details:', {
+        name: fetchError.name,
+        message: fetchError.message,
+        stack: fetchError.stack,
+        endpoint: apiEndpoint
+      });
+      
       // 如果是网络错误（如CORS、连接失败等）
       if (fetchError.name === 'AbortError' || fetchError.name === 'TimeoutError') {
-        throw new Error(`请求超时：无法在3分钟内连接到ComfyUI服务器。\n\n可能原因：\n1. 服务器响应太慢（图片生成可能需要更长时间）\n2. 服务器 ${COMFYUI_API_BASE} 无法访问\n3. 网络连接问题（可能需要VPN或内网）\n\n建议：\n- 检查服务器是否正常运行\n- 查看服务器日志确认请求是否到达\n- 如果服务器正在处理请求，可以增加超时时间或检查生成任务状态`);
+        throw new Error(`请求超时：无法在3分钟内连接到ComfyUI服务器。\n\n可能原因：\n1. 服务器响应太慢（图片生成可能需要更长时间）\n2. 服务器 ${COMFYUI_API_BASE} 无法访问\n3. 网络连接问题\n\n建议：\n- 检查服务器是否正常运行\n- 查看服务器日志确认请求是否到达\n- 如果服务器正在处理请求，可以增加超时时间或检查生成任务状态`);
       }
-      if (fetchError.message && (fetchError.message.includes('fetch') || fetchError.message.includes('network'))) {
-        throw new Error(`无法连接到ComfyUI服务器 (${COMFYUI_API_BASE})。请检查：1. 服务器是否运行 2. 网络是否可达（可能需要VPN或内网访问） 3. 是否存在CORS限制`);
+      
+      // Failed to fetch 通常是网络连接问题
+      if (fetchError.message && (
+        fetchError.message.includes('Failed to fetch') || 
+        fetchError.message.includes('fetch') || 
+        fetchError.message.includes('network') ||
+        fetchError.message.includes('CORS')
+      )) {
+        throw new Error(`网络连接失败：无法连接到后端服务器 (${BACKEND_SERVER})。\n\n请检查：\n1. 后端服务器是否运行在 ${BACKEND_SERVER}\n2. 浏览器控制台是否有 CORS 错误\n3. 网络连接是否正常\n\n提示：打开浏览器开发者工具 (F12) 查看 Network 标签页获取详细错误信息`);
       }
+      
       throw new Error(`网络错误: ${fetchError.message || '未知错误'}`);
     }
 
@@ -474,6 +512,7 @@ export const generateImageComfyUI = async (
     console.log('任务已创建，task_id:', taskId);
 
     // 轮询任务状态直到完成
+    // 注意：即使组件卸载，轮询也会继续，任务完成后会返回结果
     const images = await pollComfyUITask(taskId);
     return images;
   } catch (error: any) {
@@ -482,15 +521,101 @@ export const generateImageComfyUI = async (
   }
 };
 
+// --- 创建ComfyUI任务并返回taskId（用于任务恢复）---
+export const createComfyUITask = async (
+  loraType: 'kangzhan' | 'diaolou',
+  prompt: string,
+  options?: {
+    negativePrompt?: string;
+    width?: number;
+    height?: number;
+    steps?: number;
+    baseModel?: string;
+  }
+): Promise<string> => {
+  try {
+    const {
+      negativePrompt = '',
+      width = 512,
+      height = 512,
+      steps = 20
+    } = options || {};
+    
+    const validWidth = Math.max(512, Math.min(2048, width));
+    const validHeight = Math.max(512, Math.min(2048, height));
+    const validSteps = Math.max(10, Math.min(50, steps));
+
+    let englishPrompt = prompt;
+    if (containsChinese(prompt)) {
+      console.log('检测到中文提示词，正在翻译为英文...');
+      englishPrompt = await translatePromptToEnglish(prompt, loraType === 'kangzhan');
+    }
+
+    const enhancedPrompt = enhancePromptForComfyUI(englishPrompt, loraType);
+    const apiEndpoint = `${COMFYUI_API_BASE}/generate`;
+    
+    const requestBody: any = {
+      lora_type: loraType,
+      prompt: enhancedPrompt,
+      width: validWidth,
+      height: validHeight,
+      steps: validSteps
+    };
+    
+    if (negativePrompt && negativePrompt.trim()) {
+      requestBody.negative_prompt = negativePrompt.trim();
+    }
+    
+    if (options?.baseModel && options.baseModel.trim()) {
+      requestBody.base_model = options.baseModel.trim();
+    }
+
+    const response = await fetch(apiEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(requestBody)
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`ComfyUI API错误 (${response.status}): ${errorText.substring(0, 200)}`);
+    }
+
+    const result = await response.json();
+    if (result.error) {
+      throw new Error(`ComfyUI API错误: ${result.error}`);
+    }
+
+    const taskId = result.task_id;
+    if (!taskId) {
+      throw new Error('ComfyUI API未返回task_id');
+    }
+
+    return taskId;
+  } catch (error: any) {
+    console.error('创建ComfyUI任务错误:', error);
+    throw error;
+  }
+};
+
 // --- 轮询ComfyUI任务状态 ---
 export const pollComfyUITask = async (
   taskId: string,
   maxWait: number = 300, // 5分钟
-  checkInterval: number = 2000 // 2秒
+  checkInterval: number = 1500, // 1.5秒（优化：更频繁的检查）
+  onProgress?: (progress: { waited: number; maxWait: number; status?: string }) => void // 进度回调
 ): Promise<string[] | null> => {
   console.log(`开始轮询ComfyUI任务状态，task_id: ${taskId}`);
   
   let waited = 0;
+  
+  // 初始进度回调
+  if (onProgress) {
+    onProgress({ waited, maxWait, status: 'starting' });
+  }
 
   while (waited < maxWait) {
     try {
@@ -510,6 +635,10 @@ export const pollComfyUITask = async (
         console.error('轮询请求失败:', fetchError);
         // 网络错误，继续等待（可能是暂时性网络问题）
         if (waited < maxWait - checkInterval / 1000) {
+          // 调用进度回调
+          if (onProgress) {
+            onProgress({ waited, maxWait, status: 'network_error' });
+          }
           await new Promise(resolve => setTimeout(resolve, checkInterval));
           waited += checkInterval / 1000;
           continue;
@@ -520,6 +649,10 @@ export const pollComfyUITask = async (
       // 404表示任务还在处理中，需要继续等待
       if (response.status === 404) {
         console.log(`任务 ${taskId} 仍在处理中（404），等待 ${checkInterval/1000}秒后重试...`);
+        // 调用进度回调
+        if (onProgress) {
+          onProgress({ waited, maxWait, status: 'processing' });
+        }
         await new Promise(resolve => setTimeout(resolve, checkInterval));
         waited += checkInterval / 1000;
         continue;
@@ -541,7 +674,21 @@ export const pollComfyUITask = async (
         if (images.length > 0) {
           console.log(`✅ 任务完成，共生成 ${images.length} 张图片`);
           // images是数组，每个元素有url字段
-          return images.map((img: any) => img.url || img).filter((url: string) => url);
+          // 处理图片URL：将ComfyUI服务器地址转换为代理地址（开发环境）或保持原样（生产环境）
+          return images.map((img: any) => {
+            let url = img.url || img;
+            if (typeof url === 'string') {
+              // 如果是开发环境，使用后端服务器代理路径访问图片（避免跨域问题）
+              if (isDev) {
+                // 将 http://localhost:8188/view 转换为后端代理路径
+                url = url.replace(/https?:\/\/localhost:8188\/view/g, `${BACKEND_SERVER}/comfyui-view/view`);
+              } else {
+                // 生产环境：保持原样或使用代理
+                url = url.replace(/localhost:8188/g, 'localhost:8188');
+              }
+            }
+            return url;
+          }).filter((url: string) => url);
         } else {
           throw new Error('任务完成但未返回图片');
         }
@@ -552,12 +699,20 @@ export const pollComfyUITask = async (
       } else if (status === 'processing' || status === 'pending') {
         // 任务仍在处理中，继续等待
         console.log(`任务状态: ${status}，等待 ${checkInterval/1000}秒后重试...`);
+        // 调用进度回调
+        if (onProgress) {
+          onProgress({ waited, maxWait, status });
+        }
         await new Promise(resolve => setTimeout(resolve, checkInterval));
         waited += checkInterval / 1000;
         continue;
       } else {
         // 未知状态，继续等待
         console.log(`未知状态: ${status}，继续等待...`);
+        // 调用进度回调
+        if (onProgress) {
+          onProgress({ waited, maxWait, status: 'unknown' });
+        }
         await new Promise(resolve => setTimeout(resolve, checkInterval));
         waited += checkInterval / 1000;
         continue;
@@ -597,6 +752,7 @@ export const generateImage = async (
     height?: number;
     steps?: number;
     negativePrompt?: string;
+    baseModel?: string; // 底层模型名称，如 "hunyuan_dit_1.2.safetensors"
   }
 ): Promise<string | string[] | null> => {
   // 使用ComfyUI LoRA API（抗战和碉楼主题都使用ComfyUI）
@@ -635,7 +791,8 @@ export const generateImage = async (
     width,
     height,
     steps: comfyUIOptions?.steps || 20,  // 默认20，更安全
-    negativePrompt: comfyUIOptions?.negativePrompt
+    negativePrompt: comfyUIOptions?.negativePrompt,
+    baseModel: comfyUIOptions?.baseModel // 传递底层模型参数
   });
   
   // 如果只生成一张图片，返回字符串；多张返回数组

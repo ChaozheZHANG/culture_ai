@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>连接测试</title>
+</head>
+<body>
+    <h1>服务连接测试</h1>
+    <button onclick="testBackend()">测试后端连接</button>
+    <button onclick="testComfyUI()">测试 ComfyUI API</button>
+    <div id="result"></div>
+
+    <script>
+        async function testBackend() {
+            const result = document.getElementById('result');
+            result.innerHTML = '测试中...';
+            
+            try {
+                const response = await fetch('http://localhost:3001/api/health');
+                const data = await response.json();
+                result.innerHTML = `<h2>后端连接成功</h2><pre>${JSON.stringify(data, null, 2)}</pre>`;
+            } catch (error) {
+                result.innerHTML = `<h2>后端连接失败</h2><pre>${error.message}</pre>`;
+            }
+        }
+
+        async function testComfyUI() {
+            const result = document.getElementById('result');
+            result.innerHTML = '测试中...';
+            
+            try {
+                const response = await fetch('http://localhost:3001/api/comfyui/generate', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        lora_type: 'kangzhan',
+                        prompt: 'test',
+                        width: 512,
+                        height: 512,
+                        steps: 20
+                    })
+                });
+                
+                if (!response.ok) {
+                    const text = await response.text();
+                    result.innerHTML = `<h2>ComfyUI API 错误 (${response.status})</h2><pre>${text}</pre>`;
+                    return;
+                }
+                
+                const data = await response.json();
+                result.innerHTML = `<h2>ComfyUI API 连接成功</h2><pre>${JSON.stringify(data, null, 2)}</pre>`;
+            } catch (error) {
+                result.innerHTML = `<h2>ComfyUI API 连接失败</h2><pre>${error.message}</pre><p>错误类型: ${error.name}</p>`;
+            }
+        }
+    </script>
+</body>
+</html>
+

@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ChatMessage, MessageRole, TokenContextType, Language } from '../types';
 import ChatMessageItem from '../components/ChatMessage';
-import { generateChatResponse, generateImage, generateVideo } from '../services/aiService';
+import { generateChatResponse, generateImage, generateVideo, createComfyUITask, pollComfyUITask } from '../services/aiService';
 import { DIAOLOU_KNOWLEDGE_BASE, TRANSLATIONS, DIAOLOU_PROMPTS } from '../constants';
 import { storage } from '../utils/storage';
 import { MessageSquare, Image as ImageIcon, Video, Send, Loader2, Landmark, X, ChevronRight, Upload } from 'lucide-react';
@@ -26,8 +26,12 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [mode, setMode] = useState<'CHAT' | 'IMAGE' | 'VIDEO'>('CHAT');
+  const [generationProgress, setGenerationProgress] = useState<{ waited: number; maxWait: number; status?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [showGuide, setShowGuide] = useState(messages.length === 0);
+  // 用于保存正在进行的请求，防止切换页面时中断
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
   
   // 预设的测试英文提示词（包含diaolou关键词）
   const testPrompts = [
@@ -58,6 +62,79 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [messages, isLoading]);
 
+  // 组件卸载时清理正在进行的请求
+  useEffect(() => {
+    isMountedRef.current = true;
+    
+    // 组件重新挂载时，检查是否有未完成的任务
+    const checkPendingTask = async () => {
+      const savedTaskId = sessionStorage.getItem(`${STORAGE_KEY}_taskId`);
+      const savedPrompt = sessionStorage.getItem(`${STORAGE_KEY}_prompt`);
+      
+      if (savedTaskId && savedPrompt && messages.length > 0) {
+        const lastMessage = messages[messages.length - 1];
+        // 如果最后一条是用户消息且没有对应的回复，说明任务可能还在进行
+        if (lastMessage.role === MessageRole.USER && lastMessage.text === savedPrompt) {
+          console.log('检测到未完成的任务，继续轮询...', savedTaskId);
+          setIsLoading(true);
+          
+          try {
+            const images = await pollComfyUITask(savedTaskId);
+            
+            if (isMountedRef.current && images) {
+              const responseMsg: ChatMessage = {
+                id: (Date.now() + 1).toString(),
+                role: MessageRole.MODEL,
+                image: images.length === 1 ? images[0] : images,
+                text: lang === 'zh' 
+                  ? (images.length > 1 ? `✅ 已生成 ${images.length} 张图像` : `✅ 图像生成完毕`)
+                  : (images.length > 1 ? `✅ Generated ${images.length} images` : `✅ Image Generated`)
+              };
+              setMessages(prev => {
+                const updated = [...prev, responseMsg];
+                storage.saveConversation(STORAGE_KEY, updated);
+                return updated;
+              });
+            }
+          } catch (error: any) {
+            console.error('恢复任务失败:', error);
+            if (isMountedRef.current) {
+              const errorMsg: ChatMessage = {
+                id: (Date.now() + 1).toString(),
+                role: MessageRole.MODEL,
+                text: lang === 'zh' 
+                  ? `⚠️ 任务恢复失败：${error.message || '未知错误'}`
+                  : `⚠️ Task recovery failed: ${error.message || 'Unknown error'}`
+              };
+              setMessages(prev => {
+                const updated = [...prev, errorMsg];
+                storage.saveConversation(STORAGE_KEY, updated);
+                return updated;
+              });
+            }
+          } finally {
+            sessionStorage.removeItem(`${STORAGE_KEY}_taskId`);
+            sessionStorage.removeItem(`${STORAGE_KEY}_prompt`);
+            if (isMountedRef.current) {
+              setIsLoading(false);
+            }
+          }
+        }
+      }
+    };
+    
+    checkPendingTask();
+    
+    return () => {
+      isMountedRef.current = false;
+      // 取消正在进行的请求
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+    };
+  }, [messages.length]); // 只在消息数量变化时检查
+
   const handleSend = async (overrideInput?: string) => {
     let textToSend = overrideInput || input;
     if (!textToSend.trim() || isLoading) return;
@@ -71,7 +148,9 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
     try {
       let responseMsg: ChatMessage = { id: (Date.now() + 1).toString(), role: MessageRole.MODEL };
       if (mode === 'CHAT') {
-        const historyForApi: any = messages
+        // 优化：只使用最近10条消息，避免请求过大导致卡顿
+        const recentMessages = messages.slice(-10);
+        const historyForApi: any = recentMessages
           .filter(m => m.text)
           .map(m => ({ 
             role: m.role === MessageRole.USER ? 'user' : 'assistant', 
@@ -81,8 +160,45 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
       } else if (mode === 'IMAGE') {
         let imageResult: string | string[] | null = null;
         try {
-          // 统一使用ComfyUI LoRA API（自动翻译中文提示词为英文）
-          imageResult = await generateImage(userMsg.text || '', false, false);
+          const promptText = userMsg.text || '';
+          
+          // 创建任务并获取taskId
+          const taskId = await createComfyUITask('diaolou', promptText, {
+            width: 1024,
+            height: 1024,
+            steps: 20,  // 优化：从30减少到20，速度提升约30-40%，质量几乎相同
+            baseModel: 'hunyuan_dit_1.2.safetensors'
+          });
+          
+          // 保存任务信息以便恢复
+          sessionStorage.setItem(`${STORAGE_KEY}_taskId`, taskId);
+          sessionStorage.setItem(`${STORAGE_KEY}_prompt`, promptText);
+          
+          // 重置进度
+          setGenerationProgress({ waited: 0, maxWait: 300, status: 'processing' });
+          
+          // 轮询任务状态（即使组件卸载也会继续），带进度回调
+          // 使用更短的轮询间隔（1.5秒）以提供更实时的进度反馈
+          imageResult = await pollComfyUITask(taskId, 300, 1500, (progress) => {
+            if (isMountedRef.current) {
+              setGenerationProgress(progress);
+            }
+          });
+          
+          // 清除进度
+          if (isMountedRef.current) {
+            setGenerationProgress(null);
+          }
+          
+          // 清除任务信息
+          sessionStorage.removeItem(`${STORAGE_KEY}_taskId`);
+          sessionStorage.removeItem(`${STORAGE_KEY}_prompt`);
+          
+          // 检查组件是否仍然挂载
+          if (!isMountedRef.current) {
+            console.log('组件已卸载，任务已完成但不更新状态');
+            return;
+          }
           
           if (imageResult) {
             responseMsg.image = imageResult;
@@ -95,50 +211,54 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
             responseMsg.text = lang === 'zh' ? `⚠️ 图像生成失败，请重试` : `⚠️ Image generation failed, please try again`;
           }
         } catch (imageError: any) {
+          // 清除任务信息（即使出错也要清除）
+          sessionStorage.removeItem(`${STORAGE_KEY}_taskId`);
+          sessionStorage.removeItem(`${STORAGE_KEY}_prompt`);
+          
+          // 如果是取消错误，不显示错误消息
+          if (imageError.name === 'AbortError') {
+            console.log('请求已取消');
+            return;
+          }
+          // 如果组件已卸载，不显示错误
+          if (!isMountedRef.current) {
+            console.log('组件已卸载，不显示错误');
+            return;
+          }
           console.error('Image generation error:', imageError);
           responseMsg.text = lang === 'zh' 
             ? `⚠️ 图像生成失败：${imageError.message || '未知错误'}。请检查网络连接和API配置。` 
             : `⚠️ Image generation failed: ${imageError.message || 'Unknown error'}. Please check network and API configuration.`;
         }
       } else if (mode === 'VIDEO') {
-        let videoResult: string | null = null;
-        try {
-          // 如果上传了图片，使用filesUrl数组（图生视频）
-          // 直接传递filesUrl数组，generateVideo函数会处理File对象转换
-          videoResult = await generateVideo(userMsg.text || '', {
-            model: videoModel,
-            enableExtendImg,
-            enableTranslation,
-            filesUrl: uploadedImages.length > 0 ? uploadedImages : undefined
-          });
-
-          if (videoResult) {
-            responseMsg.videoUri = videoResult;
-            responseMsg.text = lang === 'zh' ? "✅ 视频生成完毕" : "✅ Video Generated";
-          } else {
-            responseMsg.text = lang === 'zh' ? "⚠️ 视频生成失败，请重试" : "⚠️ Video generation failed, please try again";
-          }
-        } catch (videoError: any) {
-          console.error('Video generation error:', videoError);
-          responseMsg.text = lang === 'zh' 
-            ? `⚠️ 视频生成失败：${videoError.message || '未知错误'}。请检查网络连接和API配置。` 
-            : `⚠️ Video generation failed: ${videoError.message || 'Unknown error'}. Please check network and API configuration.`;
-        }
+        // 视频生成功能敬请期待
+        responseMsg.text = lang === 'zh' 
+          ? "🎬 视频生成功能正在开发中，敬请期待！" 
+          : "🎬 Video generation feature is coming soon, stay tuned!";
       }
-      setMessages(prev => {
-        const updated = [...prev, responseMsg];
-        // 自动保存到localStorage
-        storage.saveConversation(STORAGE_KEY, updated);
-        return updated;
-      });
+      // 检查组件是否仍然挂载，避免在卸载后更新状态
+      if (isMountedRef.current) {
+        setMessages(prev => {
+          const updated = [...prev, responseMsg];
+          // 自动保存到localStorage
+          storage.saveConversation(STORAGE_KEY, updated);
+          return updated;
+        });
+      }
     } catch (err) {
-      setMessages(prev => {
-        const updated = [...prev, { id: Date.now().toString(), role: MessageRole.MODEL, text: "Interface interruption. Try again." }];
-        storage.saveConversation(STORAGE_KEY, updated);
-        return updated;
-      });
+      // 检查组件是否仍然挂载
+      if (isMountedRef.current) {
+        setMessages(prev => {
+          const updated = [...prev, { id: Date.now().toString(), role: MessageRole.MODEL, text: lang === 'zh' ? "接口中断，请重试。" : "Interface interruption. Try again." }];
+          storage.saveConversation(STORAGE_KEY, updated);
+          return updated;
+        });
+      }
     } finally {
-      setIsLoading(false);
+      // 只有在组件仍然挂载时才更新 loading 状态
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -196,9 +316,34 @@ const DiaolouModule: React.FC<Props> = ({ tokenContext, lang, onSave, onJournal 
                 ) : (
                     <div className="max-w-4xl mx-auto space-y-12">
                         {messages.map(m => <ChatMessageItem key={m.id} message={m} lang={lang} onSave={onSave} onJournal={onJournal} />)}
-                        {isLoading && <div className="flex items-center gap-4 text-bronze bg-white/[0.03] px-8 py-5 rounded-full w-fit animate-pulse mx-auto">
-                            <Loader2 className="animate-spin" size={18} /> <span className="text-[10px] font-bold tracking-[0.4em] uppercase">{t.loading}</span>
-                        </div>}
+                        {isLoading && (
+                          <div className="flex flex-col items-center gap-3 text-bronze bg-white/[0.03] px-8 py-5 rounded-full w-fit animate-pulse mx-auto">
+                            <div className="flex items-center gap-4">
+                              <Loader2 className="animate-spin" size={18} /> 
+                              <span className="text-[10px] font-bold tracking-[0.4em] uppercase">{t.loading}</span>
+                            </div>
+                            {generationProgress && mode === 'IMAGE' && (
+                              <div className="text-xs text-bronze/70 text-center space-y-1">
+                                <div>
+                                  {lang === 'zh' 
+                                    ? `⏳ 已等待 ${Math.floor(generationProgress.waited)} 秒`
+                                    : `⏳ Waited ${Math.floor(generationProgress.waited)}s`}
+                                </div>
+                                <div className="text-[10px] text-bronze/50">
+                                  {lang === 'zh' 
+                                    ? `预计还需约 ${Math.max(0, Math.ceil((generationProgress.maxWait - generationProgress.waited) / 60))} 分钟`
+                                    : `Estimated ${Math.max(0, Math.ceil((generationProgress.maxWait - generationProgress.waited) / 60))} min remaining`}
+                                </div>
+                                <div className="w-48 h-1 bg-white/10 rounded-full overflow-hidden mt-2">
+                                  <div 
+                                    className="h-full bg-bronze transition-all duration-300"
+                                    style={{ width: `${Math.min(100, (generationProgress.waited / generationProgress.maxWait) * 100)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                     </div>
                 )}
               </div>

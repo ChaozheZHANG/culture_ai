@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
           },
           // ComfyUI API代理
           '/api/comfyui': {
-            target: 'http://10.2.0.10:8080',
+            target: 'http://localhost:8080',
             changeOrigin: true,
             rewrite: (path) => path.replace(/^\/api\/comfyui/, '/api'),
             configure: (proxy, _options) => {
@@ -42,6 +42,17 @@ export default defineConfig(({ mode }) => {
             },
             timeout: 180000, // 3分钟超时
             ws: false, // 禁用WebSocket代理
+          },
+          // ComfyUI 图片服务器代理（用于访问生成的图片）
+          '/comfyui-view': {
+            target: 'http://localhost:8188',
+            changeOrigin: true,
+            rewrite: (path) => path.replace(/^\/comfyui-view/, ''),
+            configure: (proxy, _options) => {
+              proxy.on('error', (err, req, res) => {
+                console.error('ComfyUI View Proxy Error:', err);
+              });
+            },
           },
         },
       },
