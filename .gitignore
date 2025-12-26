@@ -42,6 +42,10 @@ coverage/
 *.temp
 .cache/
 
+# ComfyUI related (if needed separately)
+# ComfyUI/
+# comfyui_*.log
+
 # Python
 __pycache__/
 *.py[cod]
@@ -51,3 +55,6 @@ __pycache__/
 venv/
 env/
 ENV/
+
+# Test files (optional)
+# test_connection.html
